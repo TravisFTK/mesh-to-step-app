@@ -245,7 +245,7 @@ table.cmp td.d-warn { color: var(--warn); font-weight: 500; }
   <header class="brand">
     <h1>Mesh to STEP Bench</h1>
     <span class="tag">scan → clean → review → STEP</span>
-    <span class="ver" id="verBadge" title="Version of this copy of the app">v94</span>
+    <span class="ver" id="verBadge" title="Version of this copy of the app">v95</span>
     <button type="button" class="primary" id="runTop" title="Same as Run clean-up in section 2">Run clean-up</button>
     <button type="button" class="primary" id="exportTop" title="Same as the Export button in the export section">Export STEP (.zip)</button>
   </header>
@@ -10035,7 +10035,7 @@ Sd.Ba(),H.Jc=!1,Module.onRuntimeInitialized?.(),Aa())}());;return Module}export 
   /* ---------------- session log ---------------- */
   // Numbers and text only (no scan geometry): what you did, what each stage took, what came out, what went wrong, and how
   // the page itself behaved (frame times, resizes, long freezes). Save it from the Session log card and send it along.
-  const APP_VERSION = "v94";
+  const APP_VERSION = "v95";
   { const vb = document.getElementById("verBadge"); if (vb) vb.textContent = APP_VERSION; }
   const Log = (() => {
     const MAX = 700, KEY = "m2s-log", ev = [], T0 = performance.now(), started = new Date();
@@ -11407,7 +11407,8 @@ self.onmessage = (e) => {
       minFaces: $("pMinPlane") ? +$("pMinPlane").value || 0 : 0,
       smoothFaces: $("pSmooth") ? $("pSmooth").checked : false,
       smoothAuto: $("pSmoothAuto") ? $("pSmoothAuto").checked : false,
-      noUncross: false,
+      noUncross: !state.forceUncross && !!($("incOC") && $("incOC").checked),   // with the OpenCascade check on, first try without the crossing fix (it turns big faces into triangles); export reruns with it if the check fails
+      /*lastNU*/
       keepBig: false,
       curveFaces: $("pCurveFaces") ? $("pCurveFaces").checked : false,
       splineCap: $("pSplineCap") ? +$("pSplineCap").value : 60,
@@ -11456,6 +11457,7 @@ self.onmessage = (e) => {
     fit = fit === true;
     if (!state.original) return;
     const { steps, tol, feat, tidy } = readSteps();
+    state.lastNoUncross = !!feat.noUncross;
     $("run").disabled = true; $("fit").disabled = true;
     busy(true, "Starting…");
     const runT0 = performance.now(), stages = {}, perf0 = Log.snap(); let curStage = null, curT = runT0;
@@ -12266,6 +12268,14 @@ Make a text file called watch_folder.txt inside the MeshToStepWatcher folder wit
                 res.chunks = plain.chunks; res.faces = plain.faces; verdict = "valid"; plainOk = true;
                 ocNote = " Checked by OpenCascade: the extra curved faces (shafts, tapers) were rejected, so they were left as triangles and the file now passes.";
               }
+            }
+            if (!plainOk && state.lastNoUncross && !state.ucRetry) {
+              // the file only fails without the crossing fix: run the clean-up once more with it on and export that
+              state.ucRetry = true; state.forceUncross = true;
+              Log.add("export", { stage: "uncross-retry" });
+              try { st("OpenCascade rejected the file. Running the clean-up again with the crossing fix on…"); await runPipeline(false); } finally { state.forceUncross = false; }
+              try { await exportStep(); } finally { state.ucRetry = false; }
+              return;
             }
             if (!plainOk) {
             // 2) labelled faceted fallback: every triangle of the cleaned mesh is a face, checked the same way
