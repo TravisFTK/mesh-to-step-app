@@ -245,7 +245,7 @@ table.cmp td.d-warn { color: var(--warn); font-weight: 500; }
   <header class="brand">
     <h1>Mesh to STEP Bench</h1>
     <span class="tag">scan → clean → review → STEP</span>
-    <span class="ver" id="verBadge" title="Version of this copy of the app">v92</span>
+    <span class="ver" id="verBadge" title="Version of this copy of the app">v93</span>
     <button type="button" class="primary" id="runTop" title="Same as Run clean-up in section 2">Run clean-up</button>
     <button type="button" class="primary" id="exportTop" title="Same as the Export button in the export section">Export STEP (.zip)</button>
   </header>
@@ -369,8 +369,8 @@ table.cmp td.d-warn { color: var(--warn); font-weight: 500; }
               <label title="Curved areas the app could not fit with a cylinder or cone become smooth curved faces you can select in one click, instead of dozens of flat triangles. Each is kept close to the scan, and its border matches its neighbours exactly. Takes a few extra minutes on a big scan. Surfaces are checked for folds, because a folded surface can make Fusion hang while importing."><input type="checkbox" id="pSmooth"> Smooth faces for curved areas (slower; Fusion needs longer to import) · up to <input class="n sm" type="number" id="pSplineCap" value="60" min="10" max="1500" step="10"> faces</label>
               <label title="Curved areas the fit could not turn into cylinders or cones become a few smooth faces, up to 150 per part, each kept close to the scan. Stays out of the way on parts with lots of curved area, so Fusion does not slow down. The box above turns on the unlimited version."><input type="checkbox" id="pSmoothAuto"> Smooth up to 150 curved areas automatically (experimental: helped a knob, hurt two other test parts)</label>
               <label title="When faces cut through each other, only the triangles around the crossing go back to triangles instead of the whole flat face. Keeps big flat faces, but on some parts the file then fails the OpenCascade check, so look at the export message."><input type="checkbox" id="pKeepBig"> Keep big flat faces when fixing crossings (experimental: more flat faces, but may fail the validity check on some parts)</label>
-              <label title="Skips the step that gives faces back to triangles when surfaces cut through each other. Keeps big smooth faces (try this if you see blotches of triangles), but on some parts the exported file can then fail the CAD check. Turn it on together with the OpenCascade check at export, which repairs only the bad faces."><input type="checkbox" id="pNoUncross" checked> Skip crossing fix when fixing crossings (experimental: more flat faces, but may fail the validity check on some parts)</label>
-              <label title="After the first pass, a second recogniser looks for big curved faces that were left as triangles, such as a shaft or a taper, and writes them as real cylinder faces (checked by OpenCascade when you export)."><input type="checkbox" id="pCurveFaces" checked> Second look for big curved faces (shafts, tapers)</label>
+              <label title="Skips the step that gives faces back to triangles when surfaces cut through each other. Keeps big smooth faces (try this if you see blotches of triangles), but on some parts the exported file can then fail the CAD check. Turn it on together with the OpenCascade check at export, which repairs only the bad faces."><input type="checkbox" id="pNoUncross"> Skip crossing fix when fixing crossings (experimental: more flat faces, but may fail the validity check on some parts)</label>
+              <label title="After the first pass, a second recogniser looks for big curved faces that were left as triangles, such as a shaft or a taper, and writes them as real cylinder faces (checked by OpenCascade when you export)."><input type="checkbox" id="pCurveFaces"> Second look for big curved faces (shafts, tapers)</label>
               <label><input type="checkbox" id="pEdge" checked> Sharpen scanner-rounded edges up to ±<input class="n sm" type="number" id="pEdgeTol" value="0.5" min="0" step="0.1"> <span class="unit" id="edgeUnit">mm</span></label>
               <label><input type="checkbox" id="pRound"> Round diameters to <input class="n sm" type="number" id="pRoundStep" value="0.1" min="0.001" step="0.05"> <span class="unit" id="roundUnit">mm</span></label>
             </div>
@@ -10037,7 +10037,7 @@ Sd.Ba(),H.Jc=!1,Module.onRuntimeInitialized?.(),Aa())}());;return Module}export 
   /* ---------------- session log ---------------- */
   // Numbers and text only (no scan geometry): what you did, what each stage took, what came out, what went wrong, and how
   // the page itself behaved (frame times, resizes, long freezes). Save it from the Session log card and send it along.
-  const APP_VERSION = "v92";
+  const APP_VERSION = "v93";
   { const vb = document.getElementById("verBadge"); if (vb) vb.textContent = APP_VERSION; }
   const Log = (() => {
     const MAX = 700, KEY = "m2s-log", ev = [], T0 = performance.now(), started = new Date();
@@ -11411,7 +11411,7 @@ self.onmessage = (e) => {
       smoothAuto: $("pSmoothAuto") ? $("pSmoothAuto").checked : false,
       noUncross: $("pNoUncross") ? $("pNoUncross").checked : false,
       keepBig: $("pKeepBig") ? $("pKeepBig").checked : false,
-      curveFaces: $("pCurveFaces") ? $("pCurveFaces").checked : true,
+      curveFaces: $("pCurveFaces") ? $("pCurveFaces").checked : false,
       splineCap: $("pSplineCap") ? +$("pSplineCap").value : 60,
       unfold: $("pUnfold") ? $("pUnfold").checked : true,
       rebuildStrips: $("pRebuild") ? $("pRebuild").checked : false,
@@ -12190,7 +12190,7 @@ Make a text file called watch_folder.txt inside the MeshToStepWatcher folder wit
         wMesh = m1; if (fe) wFe = { ...fe, regionOf: r1 };
         if (nf0.fixed) { wMesh = nf0.mesh; if (fe) { const ro = new Int32Array(wMesh.tris.length / 3); for (let t = 0; t < ro.length; t++) ro[t] = r1[nf0.srcOf[t]]; wFe = { ...fe, regionOf: ro }; } Log.add("export", { stage: "needles", fixed: nf0.fixed, skipped: nf0.skipped }); }
       } catch (e) { Log.add("error", { where: "needles", msg: (e && e.message) || String(e) }); wMesh = mesh; wFe = fe; }
-      const writeNow = (feat, plain, only) => (feat ? Features.writeSTEP(wMesh, feat, { name, units: unit(), trimCurved: !plain && !!($("incOC") && $("incOC").checked), trimOnly: only || null }) : Core.writeSTEP(wMesh, { name, units: unit() }));
+      const writeNow = (feat, plain, only) => (feat ? Features.writeSTEP(wMesh, feat, { name, units: unit(), trimCurved: !plain && !!($("incOC") && $("incOC").checked) && !!($("pCurveFaces") && $("pCurveFaces").checked), trimOnly: only || null }) : Core.writeSTEP(wMesh, { name, units: unit() }));
       const res = await new Promise((ok) => setTimeout(() => ok(writeNow(wFe)), 30));
       Log.add("export", { stage: "written", trimmed: res.trimmed || 0, faces: res.faces, closed: res.closed, resultClosed: state.result ? state.result.info.closed : null, ms: Math.round(performance.now() - expT0) });
       // never hand over an open shell without saying so: a second click on "Export anyway" saves it as it is
