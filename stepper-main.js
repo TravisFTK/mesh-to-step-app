@@ -32,7 +32,7 @@ async function checkForUpdate(win, manual) {
     const hr = await net.fetch(base + "index.html" + bust, { cache: "no-store" });
     if (!hr.ok) throw new Error("HTTP " + hr.status);
     const html = await hr.text();
-    if (html.length < 100000 || !/<html/i.test(html)) throw new Error("the downloaded page looked wrong");
+    if (html.length < 100000 || !/<script/i.test(html)) throw new Error("the downloaded page looked wrong");
     fs.mkdirSync(dataDir(), { recursive: true });
     fs.writeFileSync(path.join(dataDir(), "index.html.tmp"), html);
     fs.renameSync(path.join(dataDir(), "index.html.tmp"), path.join(dataDir(), "index.html"));
@@ -66,6 +66,12 @@ app.whenReady().then(() => {
   protocol.handle("app", (req) => {
     const name = path.basename(new URL(req.url).pathname) || "index.html";
     if (!["index.html", "oc.txt", "version.txt"].includes(name)) return new Response("not found", { status: 404 });
+    if (name === "index.html") {
+      // the page is a fragment (as the artifact host expects), so give it a proper document around it, in UTF-8
+      const body = fs.readFileSync(currentFile(name), "utf8");
+      const doc = '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"></head><body>' + body + "</body></html>";
+      return new Response(doc, { headers: { "Content-Type": "text/html; charset=utf-8" } });
+    }
     return net.fetch(pathToFileURL(currentFile(name)).toString());
   });
   buildMenu();
