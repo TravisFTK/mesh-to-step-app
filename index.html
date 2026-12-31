@@ -1,3 +1,4 @@
+<meta charset="utf-8"><!-- <html> -->
 <title>Mesh to STEP Bench</title>
 <meta name="claude:search" content="A browser tool for 3D scans: open an STL, clean it up (remove debris, fill holes, smooth, subdivide, simplify within a deviation tolerance), recognize flat faces and cylindrical holes as real CAD faces, review how much the scan changed with a deviation heatmap, histogram and before/after dimension table, measure points, and export a STEP solid with planar and cylindrical faces for Fusion 360 or other CAD. Looks like a compact CAD utility with a control rail beside a 3D viewport. Also known as an STL to STEP converter, scan-to-CAD prep or mesh deviation checker.">
 <meta name="claude:viewport-fit-sides" content="cover">
@@ -243,7 +244,7 @@ table.cmp td.d-warn { color: var(--warn); font-weight: 500; }
   <header class="brand">
     <h1>Mesh to STEP Bench</h1>
     <span class="tag">scan → clean → review → STEP</span>
-    <span class="ver" id="verBadge" title="Version of this copy of the app">v78</span>
+    <span class="ver" id="verBadge" title="Version of this copy of the app">v79</span>
   </header>
   <aside class="rail" tabindex="0" aria-label="Options">
 
@@ -9442,7 +9443,7 @@ const Threads = ((C, F) => {
   /* ---------------- session log ---------------- */
   // Numbers and text only (no scan geometry): what you did, what each stage took, what came out, what went wrong, and how
   // the page itself behaved (frame times, resizes, long freezes). Save it from the Session log card and send it along.
-  const APP_VERSION = "v78";
+  const APP_VERSION = "v79";
   { const vb = document.getElementById("verBadge"); if (vb) vb.textContent = APP_VERSION; }
   const Log = (() => {
     const MAX = 700, KEY = "m2s-log", ev = [], T0 = performance.now(), started = new Date();
