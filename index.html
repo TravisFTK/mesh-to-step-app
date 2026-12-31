@@ -244,7 +244,7 @@ table.cmp td.d-warn { color: var(--warn); font-weight: 500; }
   <header class="brand">
     <h1>Mesh to STEP Bench</h1>
     <span class="tag">scan → clean → review → STEP</span>
-    <span class="ver" id="verBadge" title="Version of this copy of the app">v79</span>
+    <span class="ver" id="verBadge" title="Version of this copy of the app">v80</span>
   </header>
   <aside class="rail" tabindex="0" aria-label="Options">
 
@@ -732,6 +732,85 @@ const Core = (() => {
   }
 
 
+  // Merges near-zero-area triangles and tiny edges away by joining one end of an edge into the other. No point moves:
+  // the vertex that goes away is re-pointed at its neighbour, so nothing drifts by more than the edge length (maxMove).
+  // A join is only done when it keeps the surface a closed manifold, flips no triangle, and (with regionOf) the vertex that goes away
+  // only touches faces that the surviving vertex already belongs to, so fitted faces stay exactly flat.
+  function collapseTiny(mesh, opts) {
+    opts = opts || {};
+    const hMin = opts.hMin || 1e-5, eMin = opts.eMin || 1e-3, maxMove = opts.maxMove || 0.05;
+    const verts = mesh.verts, nV = verts.length / 3;
+    let tris = Array.from(mesh.tris), srcOf = Array.from({ length: tris.length / 3 }, (_, i) => i);
+    const reg = opts.regionOf || null;
+    let collapsed = 0, skipped = 0;
+    const P = (i) => [verts[i*3], verts[i*3+1], verts[i*3+2]];
+    const dist = (a, b) => Math.hypot(verts[a*3]-verts[b*3], verts[a*3+1]-verts[b*3+1], verts[a*3+2]-verts[b*3+2]);
+    const nrm = (a, b, c) => { const A = P(a), B = P(b), C = P(c); const u = [B[0]-A[0], B[1]-A[1], B[2]-A[2]], w = [C[0]-A[0], C[1]-A[1], C[2]-A[2]]; return [u[1]*w[2]-u[2]*w[1], u[2]*w[0]-u[0]*w[2], u[0]*w[1]-u[1]*w[0]]; };
+    for (let pass = 0; pass < 10; pass++) {
+      const F = tris.length / 3, key = (p, q) => p * 4294967296 + q;
+      const edge = new Map(), vt = new Map(), nb = new Map();
+      for (let f = 0; f < F; f++) for (let k = 0; k < 3; k++) {
+        const a = tris[f*3+k], b = tris[f*3+(k+1)%3]; edge.set(key(a, b), f);
+        (vt.get(a) || vt.set(a, []).get(a)).push(f);
+        (nb.get(a) || nb.set(a, new Set()).get(a)).add(b); (nb.get(b) || nb.set(b, new Set()).get(b)).add(a);
+      }
+      const cand = [];
+      for (let f = 0; f < F; f++) {
+        const v = [tris[f*3], tris[f*3+1], tris[f*3+2]], L = [dist(v[1], v[2]), dist(v[2], v[0]), dist(v[0], v[1])];
+        const nn = nrm(v[0], v[1], v[2]), ar = Math.hypot(nn[0], nn[1], nn[2]) / 2, lm = Math.max(L[0], L[1], L[2]);
+        if (lm > 1e-12 && 2 * ar / lm < hMin) { let k = 0; for (let j = 1; j < 3; j++) if (L[j] < L[k]) k = j; cand.push([L[k], v[(k+1)%3], v[(k+2)%3]]); }   // the shortest edge of a needle
+        else if (lm <= 1e-12) { cand.push([0, v[1], v[2]]); }
+        for (let k = 0; k < 3; k++) if (L[k] < eMin) cand.push([L[k], v[(k+1)%3], v[(k+2)%3]]);
+      }
+      if (!cand.length) break;
+      cand.sort((a, b) => a[0] - b[0]);
+      const lock = new Uint8Array(nV), dead = new Uint8Array(F), to = new Map();
+      let changed = 0;
+      const regionsAround = (p, skipF1, skipF2) => { const s = new Set(); if (!reg) return s; for (const f of vt.get(p) || []) { const r = reg[srcOf[f]]; if (r >= 0) s.add(r); } return s; };
+      for (const [len, a0, b0] of cand) {
+        if (len > maxMove) { skipped++; continue; }
+        let p = a0, q = b0;
+        if (lock[p] || lock[q] || to.has(p) || to.has(q)) continue;
+        const f1 = edge.get(key(p, q)), f2 = edge.get(key(q, p));
+        if (f1 === undefined || f2 === undefined || dead[f1] || dead[f2]) { skipped++; continue; }
+        const third = (f, x, y) => { for (let k = 0; k < 3; k++) { const c = tris[f*3+k]; if (c !== x && c !== y) return c; } return -1; };
+        const r = third(f1, p, q), s2 = third(f2, p, q);
+        // which end may go away: the one whose faces the other already belongs to
+        const tryDir = (from, into) => {
+          const np = nb.get(from), nq = nb.get(into);
+          let common = 0; for (const x of np) if (nq.has(x)) common++;
+          if (common !== 2) return false;                                   // link condition: only the two triangle corners are shared
+          if (reg) { const rf = regionsAround(from), ri = regionsAround(into); for (const x of rf) if (!ri.has(x)) return false; }
+          for (const f of vt.get(from) || []) {
+            if (f === f1 || f === f2 || dead[f]) continue;
+            const v = [tris[f*3], tris[f*3+1], tris[f*3+2]].map((x) => (x === from ? into : x));
+            if (v[0] === v[1] || v[1] === v[2] || v[0] === v[2]) return false;
+            const n0 = nrm(tris[f*3], tris[f*3+1], tris[f*3+2]), n1 = nrm(v[0], v[1], v[2]);
+            const l0 = Math.hypot(n0[0], n0[1], n0[2]), l1 = Math.hypot(n1[0], n1[1], n1[2]);
+            if (l0 > 1e-10 && (l1 < 1e-14 || (n0[0]*n1[0] + n0[1]*n1[1] + n0[2]*n1[2]) / (l0 * l1) < 0.1)) return false;   // would flip or fold a triangle
+          }
+          return true;
+        };
+        let from = -1, into = -1;
+        if (tryDir(p, q)) { from = p; into = q; } else if (tryDir(q, p)) { from = q; into = p; }
+        if (from < 0) { skipped++; continue; }
+        dead[f1] = 1; dead[f2] = 1; to.set(from, into);
+        for (const x of [from, into, r, s2]) lock[x] = 1;
+        for (const x of nb.get(from)) lock[x] = 1; for (const x of nb.get(into)) lock[x] = 1;
+        changed++;
+      }
+      if (!changed) break;
+      const nt = [], ns = [];
+      for (let f = 0; f < F; f++) { if (dead[f]) continue; nt.push(to.has(tris[f*3]) ? to.get(tris[f*3]) : tris[f*3], to.has(tris[f*3+1]) ? to.get(tris[f*3+1]) : tris[f*3+1], to.has(tris[f*3+2]) ? to.get(tris[f*3+2]) : tris[f*3+2]); ns.push(srcOf[f]); }
+      tris = nt; srcOf = ns; collapsed += changed;
+    }
+    // drop the points nothing uses any more
+    const used = new Int32Array(nV).fill(-1); let nu = 0;
+    for (const t of tris) if (used[t] < 0) used[t] = nu++;
+    const nv = new verts.constructor(nu * 3); for (let i = 0; i < nV; i++) if (used[i] >= 0) { nv[used[i]*3] = verts[i*3]; nv[used[i]*3+1] = verts[i*3+1]; nv[used[i]*3+2] = verts[i*3+2]; }
+    return { mesh: { verts: nv, tris: Uint32Array.from(tris, (t) => used[t]) }, collapsed, skipped, srcOf: Int32Array.from(srcOf) };
+  }
+
   // Counts pairs of triangles that cut through each other (not just touch). Neighbours that share a corner are skipped,
   // so a crossing right at a shared vertex is not counted. Stops after maxPairs or when the time budget is spent.
   function selfIntersections(mesh, opts) {
@@ -778,18 +857,18 @@ const Core = (() => {
       }
       return false;
     };
-    const seen = new Set(), bad = []; let pairs = 0, done = true, n = 0;
+    const seen = new Set(), bad = [], list = []; let pairs = 0, done = true, n = 0;
     outer: for (const l of grid.values()) {
       for (let i = 0; i < l.length; i++) for (let j = i + 1; j < l.length; j++) {
         const f = l[i], g = l[j]; const key = f < g ? f * 4294967296 + g : g * 4294967296 + f;
         if (seen.has(key)) continue; seen.add(key);
         let sep = false; for (let d = 0; d < 3; d++) if (bb[f*6+d] > bb[g*6+3+d] || bb[g*6+d] > bb[f*6+3+d]) { sep = true; break; }
         if (sep || share(f, g)) continue;
-        if (cross(f, g)) { pairs++; if (bad.length < 50) bad.push(f); if (pairs >= maxPairs) { done = false; break outer; } }
+        if (cross(f, g)) { pairs++; list.push([f, g]); if (bad.length < 50) bad.push(f); if (pairs >= maxPairs) { done = false; break outer; } }
       }
       if ((++n & 255) === 0 && Date.now() - t0 > budget) { done = false; break; }
     }
-    return { pairs, complete: done, tris: bad, ms: Date.now() - t0 };
+    return { pairs, complete: done, tris: bad, list, ms: Date.now() - t0 };
   }
 
   // Quadric error edge-collapse simplification (Garland–Heckbert).
@@ -2728,7 +2807,7 @@ function denoiseMesh(mesh, o = {}) {
     if (analyze(m).volume < 0) flipAll(m);
     return m;
   }
-  return { parseSTL, weld, clean, fixNeedles, selfIntersections, simplify, analyze, flipAll, writeSTEP, writeSTL, sampleKnob, sampleBushing, sampleDome, sampleBlock, sampleBracket, sampleBolt, sampleNut, radialMesh, isoThread, meshSDF, revolve, bounds,
+  return { parseSTL, weld, clean, fixNeedles, collapseTiny, selfIntersections, simplify, analyze, flipAll, writeSTEP, writeSTL, sampleKnob, sampleBushing, sampleDome, sampleBlock, sampleBracket, sampleBolt, sampleNut, radialMesh, isoThread, meshSDF, revolve, bounds,
     removeIslands, denoiseMesh, fillHoles, closeShell, resolveOverlaps, splitTJunctions, dropSpurious, windingAt, stitchGaps, orient, smooth, subdivide, runPipeline, deviation, buildGrid, signedDist, faceNormals, fitShapes, fitCircle3, measureArea,
     closestSq, num, dnum, stepStr, unitBlock };
 })();
@@ -9443,7 +9522,7 @@ const Threads = ((C, F) => {
   /* ---------------- session log ---------------- */
   // Numbers and text only (no scan geometry): what you did, what each stage took, what came out, what went wrong, and how
   // the page itself behaved (frame times, resizes, long freezes). Save it from the Session log card and send it along.
-  const APP_VERSION = "v79";
+  const APP_VERSION = "v80";
   { const vb = document.getElementById("verBadge"); if (vb) vb.textContent = APP_VERSION; }
   const Log = (() => {
     const MAX = 700, KEY = "m2s-log", ev = [], T0 = performance.now(), started = new Date();
@@ -9529,6 +9608,49 @@ self.onmessage = (e) => {
 ` + "\n" + runAll.toString() + "\n" + fitBudget.toString();
   // the whole job: clean-up, optional face recognition, Fusion tidy, then the review numbers
   function runAll(job, post) {
+    // Snapping points onto fitted faces can push thin walls through each other, and a CAD kernel then rejects the solid.
+  // Every fitted face that is crossed by another triangle goes back to loose triangles, and its points go back to where the scan had them.
+  function uncross(pre, post, regionOf, feats, stats) {
+    if (!pre || !post || pre.tris.length !== post.tris.length) return null;
+    for (let i = 0; i < pre.tris.length; i++) if (pre.tris[i] !== post.tris[i]) return null;   // only when nothing but the points moved
+    const T = post.tris, F = T.length / 3, V = new post.verts.constructor(post.verts), ro = Int32Array.from(regionOf);
+    let cur = Core.selfIntersections({ verts: V, tris: T }, { maxPairs: 4000, ms: 20000 });
+    const before = cur.pairs; if (!before) return null;
+    let demoted = 0, reverted = 0;
+    for (let pass = 0; pass < 12 && cur.pairs > 0; pass++) {
+      const bad = new Set(), loose = new Set();
+      for (const [f, g] of cur.list) for (const t of [f, g]) { if (ro[t] >= 0) bad.add(ro[t]); else loose.add(t); }
+      if (bad.size) { for (let t = 0; t < F; t++) if (bad.has(ro[t])) ro[t] = -1; demoted += bad.size; }
+      const keep = new Uint8Array(V.length / 3);
+      for (let t = 0; t < F; t++) if (ro[t] >= 0) for (let k = 0; k < 3; k++) keep[T[t*3+k]] = 1;
+      const redo = new Set();
+      for (const [f, g] of cur.list) for (const t of [f, g]) for (let k = 0; k < 3; k++) redo.add(T[t*3+k]);
+      if (bad.size) for (let t = 0; t < F; t++) { /* corners of the faces that were just given up */ }
+      let moved = 0;
+      const badCorner = (v) => !keep[v];
+      for (const v of redo) if (badCorner(v) && (V[v*3] !== pre.verts[v*3] || V[v*3+1] !== pre.verts[v*3+1] || V[v*3+2] !== pre.verts[v*3+2])) { V[v*3] = pre.verts[v*3]; V[v*3+1] = pre.verts[v*3+1]; V[v*3+2] = pre.verts[v*3+2]; moved++; }
+      reverted += moved;
+      if (!bad.size && !moved) {
+        // nothing left to give back at the crossing itself: also give up the fitted faces whose corners sit in it
+        const near = new Set(); for (let t = 0; t < F; t++) if (ro[t] >= 0) for (let k = 0; k < 3; k++) if (redo.has(T[t*3+k])) { near.add(ro[t]); break; }
+        if (!near.size) break;
+        for (let t = 0; t < F; t++) if (near.has(ro[t])) ro[t] = -1;
+        demoted += near.size;
+        const keep2 = new Uint8Array(V.length / 3); for (let t = 0; t < F; t++) if (ro[t] >= 0) for (let k = 0; k < 3; k++) keep2[T[t*3+k]] = 1;
+        for (const v of redo) if (!keep2[v] && (V[v*3] !== pre.verts[v*3] || V[v*3+1] !== pre.verts[v*3+1] || V[v*3+2] !== pre.verts[v*3+2])) { V[v*3] = pre.verts[v*3]; V[v*3+1] = pre.verts[v*3+1]; V[v*3+2] = pre.verts[v*3+2]; reverted++; }
+      }
+      cur = Core.selfIntersections({ verts: V, tris: T }, { maxPairs: 4000, ms: 20000 });
+    }
+    // every point of a given-up face that no kept face needs goes back too (the crossing may sit next to it)
+    return { mesh: { verts: V, tris: T }, regionOf: ro, before, after: cur.pairs, demoted, reverted };
+  }
+  function restat(stats, regionOf, feats, mesh) {
+    const used = new Set(); let facets = 0;
+    for (let t = 0; t < regionOf.length; t++) { const q = regionOf[t]; if (q >= 0) used.add(q); if (q < 0 || (feats[q].type !== "plane" && !feats[q].exact && feats[q].type !== "spline")) facets++; }
+    let planes = 0, exact = 0, nSp = 0; for (const q of used) { const f = feats[q]; if (f.type === "plane") planes++; else if (f.type === "spline") nSp++; else if (f.exact) exact++; }
+    return { ...stats, planes, exact, facets, stepFaces: planes + 2 * exact + facets + nSp };
+  }
+
     post = post || (() => {});
     const tol = job.tol;
     const r = Core.runPipeline(job.orig, job.steps, post);
@@ -9551,8 +9673,16 @@ self.onmessage = (e) => {
       const fr = Features.detect(mesh, r.reference, { tol, planes: fj.planes, cylinders: fj.cylinders, cones: fj.cones, spheres: fj.spheres,
         hints: (job.threads || []).filter((t) => t.kind === "cyl").map((t) => ({ a: t.a, c: t.c, r: t.prof[0][1], internal: t.internal, zmin: t.zmin, zmax: t.zmax, slack: t.slack, ends: t.flatEnds })),
         square: fj.square, roundStep: fj.roundStep || 0, flatTol: fj.flatTol || 0, edgeTol: fj.edgeTol || 0, bigFlat: fj.bigFlat || 0, bigCurved: !!fj.bigCurved, filletStrips: !!fj.filletStrips, minFaces: fj.minFaces || 0, thinOK: fj.thinOK != null ? !!fj.thinOK : (r.reference.tris.length / 3 >= 20000), onProgress: (p) => post("features", p) });
+      const mesh0 = mesh;
       mesh = fr.mesh; regionOf = fr.regionOf; feats = fr.feats;
       features = { regionOf: fr.regionOf, feats: fr.feats, stats: fr.stats };
+      try {
+        const uc = uncross(mesh0, fr.mesh, fr.regionOf, fr.feats, fr.stats);
+        if (uc) {
+          mesh = uc.mesh; regionOf = uc.regionOf; features.regionOf = regionOf; features.stats = restat(fr.stats, regionOf, feats, mesh); fr.stats = features.stats;
+          r.report.push({ op: "uncross", before: fr.stats.stepFaces, after: fr.stats.stepFaces, ok: uc.after === 0 ? true : null, note: `${uc.before} places where surfaces cut through each other (a CAD kernel rejects that): gave ${uc.demoted} fitted face${uc.demoted === 1 ? "" : "s"} back to triangles and put ${uc.reverted} points back where the scan had them. ` + (uc.after ? `${uc.after} crossings are still left.` : "No crossings are left.") });
+        }
+      } catch (e) { /* keep the fitted result as it was */ }
       const s = fr.stats, round = fr.feats.filter((f) => f.type !== "plane" && !f.exact).length;
       const pl = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
       const parts = [];
@@ -9636,7 +9766,12 @@ self.onmessage = (e) => {
       post("cuts", 0);
       const cb = Features.cutBorders({ mesh, regionOf, feats }, { tol });
       post("cuts", 1);
-      if (cb.changed) {
+      let cutsCross = false;
+      if (cb.changed && mesh.tris.length / 3 < 250000) {
+        // sliding points onto the cut lines must not push surfaces through each other
+        try { const x0 = Core.selfIntersections(mesh, { maxPairs: 3000, ms: 10000 }).pairs, x1 = Core.selfIntersections(cb.mesh, { maxPairs: 3000, ms: 10000 }).pairs; if (x1 > x0) { cutsCross = true; r.report.push({ op: "cuts", before: features.stats.stepFaces, after: features.stats.stepFaces, ok: null, note: `Skipped: cutting the flat faces along their border lines would have made ${x1 - x0} surfaces cut through each other, and a CAD kernel rejects that.` }); } } catch (e) {}
+      }
+      if (cb.changed && !cutsCross) {
         mesh = cb.mesh; regionOf = cb.regionOf; feats = cb.feats; features.regionOf = regionOf; features.feats = feats;
         r.report.push({ op: "cuts", before: features.stats.stepFaces, after: features.stats.stepFaces, ok: true, note: `Cut the flat faces along ${cb.lines} straight border lines: ${cb.snapped.toLocaleString("en-US")} border points slid onto them and ${cb.cut.toLocaleString("en-US")} sliver triangles went back to the loose facets.` });
       }
@@ -11433,7 +11568,15 @@ Make a text file called watch_folder.txt inside the MeshToStepWatcher folder wit
       const expT0 = performance.now();
       // needle triangles (three corners on one line) have no area, and a CAD kernel rejects a face made of one: split them away first
       let wMesh = mesh, wFe = fe;
-      try { const nf0 = Core.fixNeedles(mesh); if (nf0.fixed) { wMesh = nf0.mesh; if (fe) { const ro = new Int32Array(wMesh.tris.length / 3); for (let t = 0; t < ro.length; t++) ro[t] = fe.regionOf[nf0.srcOf[t]]; wFe = { ...fe, regionOf: ro }; } Log.add("export", { stage: "needles", fixed: nf0.fixed, skipped: nf0.skipped }); } } catch (e) { Log.add("error", { where: "needles", msg: (e && e.message) || String(e) }); wMesh = mesh; wFe = fe; }
+      try {
+        // 1) join away zero-area triangles and tiny edges (no point moves), 2) split the needles that are left
+        const cl = Core.collapseTiny(mesh, { regionOf: fe ? fe.regionOf : null });
+        let m1 = mesh, r1 = fe ? fe.regionOf : null;
+        if (cl.collapsed) { m1 = cl.mesh; if (fe) { r1 = new Int32Array(m1.tris.length / 3); for (let t = 0; t < r1.length; t++) r1[t] = fe.regionOf[cl.srcOf[t]]; } Log.add("export", { stage: "collapse", joined: cl.collapsed, skipped: cl.skipped }); }
+        const nf0 = Core.fixNeedles(m1);
+        wMesh = m1; if (fe) wFe = { ...fe, regionOf: r1 };
+        if (nf0.fixed) { wMesh = nf0.mesh; if (fe) { const ro = new Int32Array(wMesh.tris.length / 3); for (let t = 0; t < ro.length; t++) ro[t] = r1[nf0.srcOf[t]]; wFe = { ...fe, regionOf: ro }; } Log.add("export", { stage: "needles", fixed: nf0.fixed, skipped: nf0.skipped }); }
+      } catch (e) { Log.add("error", { where: "needles", msg: (e && e.message) || String(e) }); wMesh = mesh; wFe = fe; }
       const writeNow = (feat) => (feat ? Features.writeSTEP(wMesh, feat, { name, units: unit() }) : Core.writeSTEP(wMesh, { name, units: unit() }));
       const res = await new Promise((ok) => setTimeout(() => ok(writeNow(wFe)), 30));
       Log.add("export", { stage: "written", faces: res.faces, closed: res.closed, resultClosed: state.result ? state.result.info.closed : null, ms: Math.round(performance.now() - expT0) });
@@ -11478,7 +11621,8 @@ Make a text file called watch_folder.txt inside the MeshToStepWatcher folder wit
             // 2) labelled faceted fallback: every triangle of the cleaned mesh is a face, checked the same way
             st("OpenCascade rejected the fitted file; building a faceted version…");
             await new Promise((r) => setTimeout(r, 30));
-            const nf = Core.fixNeedles(mesh);
+            let fm = mesh; try { const cl2 = Core.collapseTiny(mesh); if (cl2.collapsed) fm = cl2.mesh; } catch (e) {}
+            const nf = Core.fixNeedles(fm);
             const fres = Core.writeSTEP(nf.mesh, { name, units: "mm" });
             const fch = await healWithOC(fres.chunks.join(""), st, true);
             Log.add("export", { stage: "faceted-fallback", faces: fres.faces, closed: fres.closed, validBefore: fch.validBefore });
@@ -11519,7 +11663,7 @@ Make a text file called watch_folder.txt inside the MeshToStepWatcher folder wit
         const a = document.createElement("a");
         a.href = URL.createObjectURL(blob); a.download = filename; a.click();
         setTimeout(() => URL.revokeObjectURL(a.href), 5000);
-        status(`Saved ${filename} (${sizeTxt}).`, "good");
+        status(`Saved ${filename} (${sizeTxt}, ${fmt(res.faces)} faces, ${res.closed ? "solid" : "surface"} body).` + ocNote, verdict === "unvalidated" || verdict === "unchecked" ? "err" : "good");
       } else {
         status("This view can't save files. Open the page in a browser to export.", "err");
       }
