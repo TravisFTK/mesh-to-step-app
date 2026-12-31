@@ -245,7 +245,7 @@ table.cmp td.d-warn { color: var(--warn); font-weight: 500; }
   <header class="brand">
     <h1>Mesh to STEP Bench</h1>
     <span class="tag">scan → clean → review → STEP</span>
-    <span class="ver" id="verBadge" title="Version of this copy of the app">v97</span>
+    <span class="ver" id="verBadge" title="Version of this copy of the app">v98</span>
     <button type="button" class="primary" id="runTop" title="Same as Run clean-up in section 2">Run clean-up</button>
     <button type="button" class="primary" id="exportTop" title="Same as the Export button in the export section">Export STEP (.zip)</button>
     <button type="button" class="primary" id="exportStepTop" title="Saves just the .step file (no zip, no cleaned STL)">Export STEP only</button>
@@ -10036,7 +10036,7 @@ Sd.Ba(),H.Jc=!1,Module.onRuntimeInitialized?.(),Aa())}());;return Module}export 
   /* ---------------- session log ---------------- */
   // Numbers and text only (no scan geometry): what you did, what each stage took, what came out, what went wrong, and how
   // the page itself behaved (frame times, resizes, long freezes). Save it from the Session log card and send it along.
-  const APP_VERSION = "v97";
+  const APP_VERSION = "v98";
   { const vb = document.getElementById("verBadge"); if (vb) vb.textContent = APP_VERSION; }
   const Log = (() => {
     const MAX = 700, KEY = "m2s-log", ev = [], T0 = performance.now(), started = new Date();
@@ -11408,9 +11408,9 @@ self.onmessage = (e) => {
       minFaces: $("pMinPlane") ? +$("pMinPlane").value || 0 : 0,
       smoothFaces: $("pSmooth") ? $("pSmooth").checked : false,
       smoothAuto: $("pSmoothAuto") ? $("pSmoothAuto").checked : false,
-      noUncross: true,   // the crossing fix is switched off: it turned big flat faces into triangles   // with the OpenCascade check on, first try without the crossing fix (it turns big faces into triangles); export reruns with it if the check fails
+      noUncross: false,   // the crossing fix runs; by default it only gives back the triangles around a crossing (the big face stays one face), export reruns it with whole faces if OpenCascade still rejects the solid   // with the OpenCascade check on, first try without the crossing fix (it turns big faces into triangles); export reruns with it if the check fails
       /*lastNU*/
-      keepBig: false,
+      keepBig: !state.fullCross,
       curveFaces: $("pCurveFaces") ? $("pCurveFaces").checked : false,
       splineCap: $("pSplineCap") ? +$("pSplineCap").value : 60,
       unfold: $("pUnfold") ? $("pUnfold").checked : true,
@@ -12234,7 +12234,7 @@ Make a text file called watch_folder.txt inside the MeshToStepWatcher folder wit
             if (okRep && cur.closed) {
               res.chunks = cur.chunks; res.faces = cur.faces; verdict = "repaired";
               ocNote = ` Checked by OpenCascade: it first rejected ${demoted} fitted face${demoted === 1 ? "" : "s"}, so ${demoted === 1 ? "that one was" : "those were"} turned back into triangles and the file now passes.`;
-            } else if (lastBad === 0 && cur.closed && !((cur.trimmedIds && cur.trimmedIds.length) || (res.trimmedIds && res.trimmedIds.length))) {
+            } else if (state.fullCross && lastBad === 0 && cur.closed && !((cur.trimmedIds && cur.trimmedIds.length) || (res.trimmedIds && res.trimmedIds.length))) {
               // the kernel calls the solid invalid but no single face is at fault, and Fusion opens these files: keep the flat-face file and say so
               res.chunks = cur.chunks; res.faces = cur.faces; verdict = "flagged";
               Log.add("export", { stage: "flagged-export", faces: cur.faces });
@@ -12276,6 +12276,14 @@ Make a text file called watch_folder.txt inside the MeshToStepWatcher folder wit
                 res.chunks = plain.chunks; res.faces = plain.faces; verdict = "valid"; plainOk = true;
                 ocNote = " Checked by OpenCascade: the extra curved faces (shafts, tapers) were rejected, so they were left as triangles and the file now passes.";
               }
+            }
+            if (!plainOk && !state.fullCross && !state.ucRetry) {
+              // the solid is still rejected: run the clean-up again giving back whole faces at a crossing (the safe way) and export that
+              state.ucRetry = true; state.fullCross = true;
+              Log.add("export", { stage: "uncross-retry", mode: "whole-faces" });
+              try { st("OpenCascade rejected the file. Running the clean-up again with the stricter crossing fix…"); await runPipeline(false); } finally { }
+              try { await exportStep(); } finally { state.ucRetry = false; state.fullCross = false; }
+              return;
             }
             if (!plainOk && lastBad === 0 && cur.closed) {
               res.chunks = cur.chunks; res.faces = cur.faces; verdict = "flagged"; plainOk = true;
