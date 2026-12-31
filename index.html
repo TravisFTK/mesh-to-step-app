@@ -66,6 +66,7 @@ body { background: var(--bg); color: var(--fg); font-family: var(--f-body); font
 header.brand { grid-column: 1 / -1; display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
 h1 { font-family: var(--f-display); font-weight: 600; font-size: 22px; margin: 0; letter-spacing: 0.01em; text-wrap: balance; }
 .brand .tag { font-family: var(--f-mono); font-size: 11px; color: var(--muted); }
+.brand #runTop { margin-left: 10px; padding: 4px 14px; }
 .brand .ver { margin-left: auto; font-family: var(--f-mono); font-size: 12px; font-weight: 600; padding: 2px 9px; border: 1px solid var(--line, currentColor); border-radius: 999px; color: var(--fg); }
 section.card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 14px; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 h2 { font-family: var(--f-display); font-weight: 500; font-size: 12px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); margin: 0; }
@@ -244,7 +245,8 @@ table.cmp td.d-warn { color: var(--warn); font-weight: 500; }
   <header class="brand">
     <h1>Mesh to STEP Bench</h1>
     <span class="tag">scan → clean → review → STEP</span>
-    <span class="ver" id="verBadge" title="Version of this copy of the app">v82</span>
+    <span class="ver" id="verBadge" title="Version of this copy of the app">v83</span>
+    <button type="button" class="primary" id="runTop" title="Same as Run clean-up in section 2">Run clean-up</button>
   </header>
   <aside class="rail" tabindex="0" aria-label="Options">
 
@@ -4810,12 +4812,13 @@ const Features = ((C) => {
           const cr = [(A[0][0]+A[1][0]+A[2][0])/3, (A[0][1]+A[1][1]+A[2][1])/3, (A[0][2]+A[1][2]+A[2][2])/3];
           outward += dot(nrm2, cr); wt += ar;
         }
-        if (worst > tTol) continue;
+        if (globalThis.__tr) globalThis.__tr('cyl', faces.length, 'worst', +worst.toFixed(3));
+        if (worst > tTol) { if (globalThis.__tr) globalThis.__tr('rej-dev'); continue; }
         angs.sort((x, y) => x - y); let gap = angs[0] + 2 * Math.PI - angs[angs.length - 1]; for (let i = 1; i < angs.length; i++) gap = Math.max(gap, angs[i] - angs[i-1]);
-        if (gap < 60 * Math.PI / 180) continue;                    // it wraps all the way round: would need a seam, stays as facets
+        if (gap < 60 * Math.PI / 180) { if (globalThis.__tr) globalThis.__tr('rej-wrap', faces.length); continue; }                    // it wraps all the way round: would need a seam, stays as facets
         const loops = regionLoops(mesh, topo, fr.regionOf, r, faces);
-        if (!loops || loops.bad !== undefined || loops.length !== 1) continue;
-        if (Math.abs(outward) < 0.2 * wt * R.r) continue;           // flat-ish or mixed: not a clean wall
+        if (!loops || loops.bad !== undefined || loops.length !== 1) { if (globalThis.__tr) globalThis.__tr('rej-loops', faces.length, loops ? (loops.bad !== undefined ? 'bad' : loops.length) : 'null'); continue; }
+        if (Math.abs(outward) < 0.2 * wt * R.r) { if (globalThis.__tr) globalThis.__tr('rej-out', faces.length); continue; }           // flat-ish or mixed: not a clean wall
         feats[r] = { ...R, type: "spline", surf: "cyl", strip: false, trimmed: true, a, e1, sense: outward >= 0 ? 1 : -1, faces: faces.length };
         trimmed++;
       }
@@ -9555,7 +9558,7 @@ const Threads = ((C, F) => {
   /* ---------------- session log ---------------- */
   // Numbers and text only (no scan geometry): what you did, what each stage took, what came out, what went wrong, and how
   // the page itself behaved (frame times, resizes, long freezes). Save it from the Session log card and send it along.
-  const APP_VERSION = "v82";
+  const APP_VERSION = "v83";
   { const vb = document.getElementById("verBadge"); if (vb) vb.textContent = APP_VERSION; }
   const Log = (() => {
     const MAX = 700, KEY = "m2s-log", ev = [], T0 = performance.now(), started = new Date();
@@ -11756,6 +11759,8 @@ Make a text file called watch_folder.txt inside the MeshToStepWatcher folder wit
     cb.addEventListener("change", () => step.classList.toggle("off", !cb.checked));
   }
   $("run").addEventListener("click", () => runPipeline(false));
+  $("runTop").addEventListener("click", () => $("run").click());
+  { const mirror = () => { $("runTop").disabled = $("run").disabled; }; new MutationObserver(mirror).observe($("run"), { attributes: true, attributeFilter: ["disabled"] }); }
   $("fit").addEventListener("click", () => runPipeline(true));
   for (const id of ["place", "upAxis", "align"]) $(id).addEventListener("change", renderEstimate);
   const SAMPLES = {
