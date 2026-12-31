@@ -245,7 +245,7 @@ table.cmp td.d-warn { color: var(--warn); font-weight: 500; }
   <header class="brand">
     <h1>Mesh to STEP Bench</h1>
     <span class="tag">scan → clean → review → STEP</span>
-    <span class="ver" id="verBadge" title="Version of this copy of the app">v90</span>
+    <span class="ver" id="verBadge" title="Version of this copy of the app">v91</span>
     <button type="button" class="primary" id="runTop" title="Same as Run clean-up in section 2">Run clean-up</button>
     <button type="button" class="primary" id="exportTop" title="Same as the Export button in the export section">Export STEP (.zip)</button>
   </header>
@@ -4782,14 +4782,20 @@ const Features = ((C) => {
     const vid = new Map(); for (let i = 0; i < V.length; i += 3) vid.set(key(V[i], V[i+1], V[i+2]), i / 3);
     const inc = new Map(); for (let t = 0; t < T.length / 3; t++) for (let k = 0; k < 3; k++) { const v = T[t*3+k]; let l = inc.get(v); if (!l) inc.set(v, l = []); l.push(t); }
     const size = new Map(); for (let t = 0; t < T.length / 3; t++) { const r = regionOf[t]; if (r >= 0) size.set(r, (size.get(r) || 0) + 1); }
-    const out = new Set(), unmatched = [];
+    const out = new Set(), unmatched = []; let viaNeighbour = 0;
     for (const pts of faceCorners) {
       const votes = new Map(); let seen = 0;
       for (const p of pts) { const v = vid.get(key(p[0], p[1], p[2])); if (v === undefined) continue; seen++; const rs = new Set(); for (const t of inc.get(v) || []) if (regionOf[t] >= 0) rs.add(regionOf[t]); for (const r of rs) votes.set(r, (votes.get(r) || 0) + 1); }
       let best = -1, bv = 0; for (const [r, c] of votes) if (c > bv || (c === bv && size.get(r) < size.get(best))) { best = r; bv = c; }
-      if (best >= 0 && bv >= Math.max(2, Math.ceil(seen * 0.6))) out.add(best); else unmatched.push(pts);
+      if (best >= 0 && bv >= Math.max(2, Math.ceil(seen * 0.6))) out.add(best);
+      else {
+        unmatched.push(pts);
+        // a face made of loose triangles (or one whose corners straddle several faces): give up the smallest small face touching it, then check again
+        let nb = -1; for (const [r, c] of votes) if (size.get(r) <= 300 && (nb < 0 || size.get(r) < size.get(nb))) nb = r;
+        if (nb >= 0) { out.add(nb); viaNeighbour++; }
+      }
     }
-    return { regions: Array.from(out), unmatched: unmatched.length };
+    return { regions: Array.from(out), unmatched: unmatched.length, viaNeighbour };
   }
   // the same fit, with these regions given up: their triangles go back to loose facets
   function demoteRegions(regionOf, regions) {
@@ -10018,7 +10024,7 @@ Sd.Ba(),H.Jc=!1,Module.onRuntimeInitialized?.(),Aa())}());;return Module}export 
   /* ---------------- session log ---------------- */
   // Numbers and text only (no scan geometry): what you did, what each stage took, what came out, what went wrong, and how
   // the page itself behaved (frame times, resizes, long freezes). Save it from the Session log card and send it along.
-  const APP_VERSION = "v90";
+  const APP_VERSION = "v91";
   { const vb = document.getElementById("verBadge"); if (vb) vb.textContent = APP_VERSION; }
   const Log = (() => {
     const MAX = 700, KEY = "m2s-log", ev = [], T0 = performance.now(), started = new Date();
@@ -12196,17 +12202,17 @@ Make a text file called watch_folder.txt inside the MeshToStepWatcher folder wit
           } else {
             // 1b) give up only the regions the kernel rejected (they go back to triangles), then check again
             let cur = res, fe2 = wFe, demoted = 0, okRep = false;
-            if (wFe) for (let round = 0; round < 3; round++) {
+            if (wFe) for (let round = 0; round < 6; round++) {
               st(`OpenCascade rejected some faces; repairing them (round ${round + 1})…`);
               const chk = await healWithOC(cur.chunks.join(""), st, "bad");
               if (chk.validBefore) { okRep = true; break; }
               if (!chk.badFaces || !chk.badFaces.length) break;
               const g = Features.regionsOfFaces(wMesh, fe2.regionOf, chk.badFaces);
-              Log.add("export", { stage: "repair-round", round, badFaces: chk.badFaces.length, regions: g.regions.length, unmatched: g.unmatched });
+              Log.add("export", { stage: "repair-round", round, badFaces: chk.badFaces.length, regions: g.regions.length, unmatched: g.unmatched, viaNeighbour: g.viaNeighbour, corners: chk.badFaces.map((p) => p.length).slice(0, 5).join() });
               if (!g.regions.length) break;
               fe2 = { ...fe2, regionOf: Features.demoteRegions(fe2.regionOf, g.regions).regionOf }; demoted += g.regions.length;
               cur = await new Promise((ok) => setTimeout(() => ok(writeNow(fe2)), 30));
-              if (round === 2) { const last = await healWithOC(cur.chunks.join(""), st, true); okRep = !!last.validBefore; }
+              if (round === 5) { const last = await healWithOC(cur.chunks.join(""), st, true); okRep = !!last.validBefore; }
             }
             if (okRep && cur.closed) {
               res.chunks = cur.chunks; res.faces = cur.faces; verdict = "repaired";
