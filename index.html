@@ -243,7 +243,7 @@ table.cmp td.d-warn { color: var(--warn); font-weight: 500; }
   <header class="brand">
     <h1>Mesh to STEP Bench</h1>
     <span class="tag">scan → clean → review → STEP</span>
-    <span class="ver" id="verBadge" title="Version of this copy of the app">v77</span>
+    <span class="ver" id="verBadge" title="Version of this copy of the app">v78</span>
   </header>
   <aside class="rail" tabindex="0" aria-label="Options">
 
@@ -9442,7 +9442,7 @@ const Threads = ((C, F) => {
   /* ---------------- session log ---------------- */
   // Numbers and text only (no scan geometry): what you did, what each stage took, what came out, what went wrong, and how
   // the page itself behaved (frame times, resizes, long freezes). Save it from the Session log card and send it along.
-  const APP_VERSION = "v77";
+  const APP_VERSION = "v78";
   { const vb = document.getElementById("verBadge"); if (vb) vb.textContent = APP_VERSION; }
   const Log = (() => {
     const MAX = 700, KEY = "m2s-log", ev = [], T0 = performance.now(), started = new Date();
@@ -11356,6 +11356,8 @@ Make a text file called watch_folder.txt inside the MeshToStepWatcher folder wit
     ocPromise.catch(() => { ocPromise = null; });
     return ocPromise;
   }
+  // inside the Mac app oc.txt is packed with it, so load OpenCascade quietly a few seconds after opening: imports and exports then start at once
+  if (location.protocol === "app:") setTimeout(() => { try { loadOC(() => {}).catch(() => {}); } catch (e) {} }, 4000);
   const countFaces = (oc, shape) => {
     const T = oc.TopAbs_ShapeEnum; let n = 0;
     const ex = new oc.TopExp_Explorer(shape, T.TopAbs_FACE, T.TopAbs_SHAPE);
