@@ -245,7 +245,7 @@ table.cmp td.d-warn { color: var(--warn); font-weight: 500; }
   <header class="brand">
     <h1>Mesh to STEP Bench</h1>
     <span class="tag">scan → clean → review → STEP</span>
-    <span class="ver" id="verBadge" title="Version of this copy of the app">v84</span>
+    <span class="ver" id="verBadge" title="Version of this copy of the app">v85</span>
     <button type="button" class="primary" id="runTop" title="Same as Run clean-up in section 2">Run clean-up</button>
     <button type="button" class="primary" id="exportTop" title="Same as the Export button in the export section">Export STEP (.zip)</button>
   </header>
@@ -369,6 +369,7 @@ table.cmp td.d-warn { color: var(--warn); font-weight: 500; }
               <label title="Curved areas the app could not fit with a cylinder or cone become smooth curved faces you can select in one click, instead of dozens of flat triangles. Each is kept close to the scan, and its border matches its neighbours exactly. Takes a few extra minutes on a big scan. Surfaces are checked for folds, because a folded surface can make Fusion hang while importing."><input type="checkbox" id="pSmooth"> Smooth faces for curved areas (slower; Fusion needs longer to import) · up to <input class="n sm" type="number" id="pSplineCap" value="60" min="10" max="1500" step="10"> faces</label>
               <label title="Curved areas the fit could not turn into cylinders or cones become a few smooth faces, up to 150 per part, each kept close to the scan. Stays out of the way on parts with lots of curved area, so Fusion does not slow down. The box above turns on the unlimited version."><input type="checkbox" id="pSmoothAuto"> Smooth up to 150 curved areas automatically (experimental: helped a knob, hurt two other test parts)</label>
               <label title="When faces cut through each other, only the triangles around the crossing go back to triangles instead of the whole flat face. Keeps big flat faces, but on some parts the file then fails the OpenCascade check, so look at the export message."><input type="checkbox" id="pKeepBig"> Keep big flat faces when fixing crossings (experimental: more flat faces, but may fail the validity check on some parts)</label>
+              <label title="After the first pass, a second recogniser looks for big curved faces that were left as triangles, such as a shaft or a taper, and writes them as real cylinder faces (checked by OpenCascade when you export)."><input type="checkbox" id="pCurveFaces" checked> Second look for big curved faces (shafts, tapers)</label>
               <label><input type="checkbox" id="pEdge" checked> Sharpen scanner-rounded edges up to ±<input class="n sm" type="number" id="pEdgeTol" value="0.5" min="0" step="0.1"> <span class="unit" id="edgeUnit">mm</span></label>
               <label><input type="checkbox" id="pRound"> Round diameters to <input class="n sm" type="number" id="pRoundStep" value="0.1" min="0.001" step="0.05"> <span class="unit" id="roundUnit">mm</span></label>
             </div>
@@ -4784,22 +4785,15 @@ const Features = ((C) => {
     return { regionOf: ro, triangles: n };
   }
 
-  function writeSTEP(mesh, fr, opts) {
-    const { verts, tris } = mesh;
-    const F = tris.length / 3;
-    const name = C.stepStr(opts.name || "part");
-    const info = C.analyze(mesh);
-    const topo = topology(mesh);
-    const feats = fr ? fr.feats.slice() : [];
-    // curved areas the recognizer found but could not make exact (their edges are not two clean circles) can still be ONE face on the
-    // fitted cylinder, bounded by the straight edges of the scan: far fewer faces, and the kernel sees a real cylinder
-    let trimmed = 0;
-    if (fr && opts.trimCurved) {
+  // which curved areas can be ONE face on their fitted cylinder, bounded by the scan's own edges (a shaft, a taper, a fillet)
+  function trimPlan(mesh, topo, regionOf, feats, opts) {
+    const { verts, tris } = mesh, F = tris.length / 3, plan = [];
       const tTol = opts.trimTol || 0.15, byR = new Map();
-      for (let f = 0; f < F; f++) { const r = fr.regionOf[f]; if (r >= 0) (byR.get(r) || byR.set(r, []).get(r)).push(f); }
+      for (let f = 0; f < F; f++) { const r = regionOf[f]; if (r >= 0) (byR.get(r) || byR.set(r, []).get(r)).push(f); }
       for (const [r, faces] of byR) {
         const R = feats[r];
         if (!R || R.exact || R.type !== "cylinder" || !R.a || !R.c || !(R.r > 0) || faces.length < (opts.trimMin || 12)) continue;
+        if (opts.trimOnly && !opts.trimOnly.has(r)) continue;
         const a = norm(R.a), e1 = perp(a), e2 = cross(a, e1);
         const seenV = new Set(); let worst = 0, outward = 0, wt = 0; const angs = [];
         for (const f of faces) {
@@ -4813,17 +4807,39 @@ const Features = ((C) => {
           const cr = [(A[0][0]+A[1][0]+A[2][0])/3, (A[0][1]+A[1][1]+A[2][1])/3, (A[0][2]+A[1][2]+A[2][2])/3];
           outward += dot(nrm2, cr); wt += ar;
         }
-        if (globalThis.__tr) globalThis.__tr('cyl', faces.length, 'worst', +worst.toFixed(3));
+        if (globalThis.__tr) globalThis.__tr('cyl', faces.length, 'worst', +worst.toFixed(3), +R.r.toFixed(2));
         if (worst > tTol) { if (globalThis.__tr) globalThis.__tr('rej-dev'); continue; }
         angs.sort((x, y) => x - y); let gap = angs[0] + 2 * Math.PI - angs[angs.length - 1]; for (let i = 1; i < angs.length; i++) gap = Math.max(gap, angs[i] - angs[i-1]);
-        if (gap < 60 * Math.PI / 180) { if (globalThis.__tr) globalThis.__tr('rej-wrap', faces.length); continue; }                    // it wraps all the way round: would need a seam, stays as facets
-        const loops = regionLoops(mesh, topo, fr.regionOf, r, faces);
-        if (!loops || loops.bad !== undefined || loops.length !== 1) { if (globalThis.__tr) globalThis.__tr('rej-loops', faces.length, loops ? (loops.bad !== undefined ? 'bad' : loops.length) : 'null'); continue; }
+        const band = gap < 60 * Math.PI / 180;   // all the way round: a band between two rims, written with one seam
+                   // it wraps all the way round: would need a seam, stays as facets
+        const loops = regionLoops(mesh, topo, regionOf, r, faces);
+        if (!loops || loops.bad !== undefined || loops.length !== (band ? 2 : 1)) { if (globalThis.__tr) globalThis.__tr('rej-loops', faces.length, loops ? (loops.bad !== undefined ? 'bad' : loops.length) : 'null'); continue; }
+        if (!band) {
+          // the outline unrolled onto the cylinder (angle, height) must not cross itself, or the kernel rejects the face
+          const L = loops[0], pts2 = []; let prev = null, off = 0;
+          for (const h of L) { const v = h[0], x = [verts[v*3] - R.c[0], verts[v*3+1] - R.c[1], verts[v*3+2] - R.c[2]]; let th = Math.atan2(dot(x, e2), dot(x, e1)) + off; if (prev !== null) { while (th - prev > Math.PI) { th -= 2 * Math.PI; off -= 2 * Math.PI; } while (th - prev < -Math.PI) { th += 2 * Math.PI; off += 2 * Math.PI; } } prev = th; pts2.push([th * R.r, dot(x, a)]); }
+          if (Math.abs(prev - Math.atan2(dot([verts[L[0][0]*3] - R.c[0], verts[L[0][0]*3+1] - R.c[1], verts[L[0][0]*3+2] - R.c[2]], e2), dot([verts[L[0][0]*3] - R.c[0], verts[L[0][0]*3+1] - R.c[1], verts[L[0][0]*3+2] - R.c[2]], e1))) > 1e-9 && Math.abs(off) > 1.5 * Math.PI) { if (globalThis.__tr) globalThis.__tr('rej-wind', faces.length); continue; }
+          const n2 = pts2.length; let cross2 = false;
+          const segX = (p, q, r2, s2) => { const d = (a1, b1, c1) => (c1[0]-a1[0])*(b1[1]-a1[1]) - (c1[1]-a1[1])*(b1[0]-a1[0]); const d1 = d(p, q, r2), d2 = d(p, q, s2), d3 = d(r2, s2, p), d4 = d(r2, s2, q); return d1*d2 < 0 && d3*d4 < 0; };
+          for (let i = 0; i < n2 && !cross2 && n2 <= 800; i++) for (let k = i + 2; k < n2; k++) { if (i === 0 && k === n2 - 1) continue; if (segX(pts2[i], pts2[(i+1)%n2], pts2[k], pts2[(k+1)%n2])) { cross2 = true; break; } }
+          if (cross2 || n2 > 800) { if (globalThis.__tr) globalThis.__tr('rej-cross', faces.length); continue; }
+        }
         if (Math.abs(outward) < 0.2 * wt * R.r) { if (globalThis.__tr) globalThis.__tr('rej-out', faces.length); continue; }           // flat-ish or mixed: not a clean wall
-        feats[r] = { ...R, type: "spline", surf: "cyl", strip: false, trimmed: true, a, e1, sense: outward >= 0 ? 1 : -1, faces: faces.length };
-        trimmed++;
+        plan.push([r, { ...R, type: "spline", surf: "cyl", strip: false, trimmed: true, band, a, e1, sense: outward >= 0 ? 1 : -1, faces: faces.length }]);
       }
-    }
+    return plan;
+  }
+  function writeSTEP(mesh, fr, opts) {
+    const { verts, tris } = mesh;
+    const F = tris.length / 3;
+    const name = C.stepStr(opts.name || "part");
+    const info = C.analyze(mesh);
+    const topo = topology(mesh);
+    const feats = fr ? fr.feats.slice() : [];
+    // curved areas the recognizer found but could not make exact (their edges are not two clean circles) can still be ONE face on the
+    // fitted cylinder, bounded by the straight edges of the scan: far fewer faces, and the kernel sees a real cylinder
+    let trimmed = 0; const trimmedIds = [];
+    if (fr && opts.trimCurved) for (const [r, nf] of trimPlan(mesh, topo, fr.regionOf, feats, opts)) { feats[r] = nf; trimmed++; trimmedIds.push(r); }
     // effective entity per face: feature id for planes and exact cylinders; -1 = own facet
     const ent = new Int32Array(F);
     for (let f = 0; f < F; f++) {
@@ -5203,8 +5219,26 @@ const Features = ((C) => {
       if (R.type !== "spline") return;
       const faces = []; for (let f = 0; f < F; f++) if (ent[f] === r) faces.push(f);
       if (!faces.length) return;
-      const loop = regionLoops(mesh, topo, ent, r, faces)[0];
+      const allLoops = regionLoops(mesh, topo, ent, r, faces), loop = allLoops[0];
       const oes = loop.map((h) => loopEdge("e" + Math.min(h[0], h[1]) + "_" + Math.max(h[0], h[1]), h[0], h[1])).filter((x) => x);
+      if (R.surf === "cyl" && R.band && allLoops.length === 2) {
+        // a band all the way round a cylinder: rim, seam, rim the other way, seam back (the seam joins two rim points at about the same angle)
+        const ax = R.a, e1b = R.e1, e2b = cross(ax, e1b), ang = (v) => { const x = [verts[v*3]-R.c[0], verts[v*3+1]-R.c[1], verts[v*3+2]-R.c[2]]; return Math.atan2(dot(x, e2b), dot(x, e1b)); };
+        const L0 = allLoops[0], L1 = allLoops[1];
+        let best = null;
+        for (let i = 0; i < L0.length; i++) for (let j = 0; j < L1.length; j++) { let d = Math.abs(ang(L0[i][0]) - ang(L1[j][0])); d = Math.min(d, 2 * Math.PI - d); if (!best || d < best.d) best = { d, i, j }; }
+        const rot = (L, k) => L.slice(k).concat(L.slice(0, k));
+        const h0 = rot(L0, best.i), h1 = rot(L1, best.j), va = h0[0][0], vb = h1[0][0];
+        const seq = (hs) => hs.map((h) => loopEdge("e" + Math.min(h[0], h[1]) + "_" + Math.max(h[0], h[1]), h[0], h[1])).filter((x) => x);
+        const sKey = "s" + Math.min(va, vb) + "_" + Math.max(va, vb);
+        const wire = [...seq(h0), edgeAB(sKey, va, vb), ...seq(h1), edgeAB(sKey, vb, va)];
+        const surfB = id();
+        push(`#${surfB}=CYLINDRICAL_SURFACE('',#${place(R.c, R.a, R.e1)},${N(R.r)});`);
+        const fbB = bound(wire, true), fidB = id();
+        push(`#${fidB}=ADVANCED_FACE('',(#${fbB}),#${surfB},${R.sense < 0 ? ".F." : ".T."});`);
+        faceIds.push(fidB);
+        return;
+      }
       if (R.surf === "cyl") {
         // a rounded edge: one face of its fitted cylinder, bounded by straight edges
         const surf = id();
@@ -5329,7 +5363,7 @@ const Features = ((C) => {
     push("ENDSEC;");
     push("END-ISO-10303-21;");
     out.push(buf.join("\n") + "\n");
-    return { chunks: out, closed: info.closed, faces: faceIds.length, entities: next - 1, trimmed };
+    return { chunks: out, closed: info.closed, faces: faceIds.length, entities: next - 1, trimmed, trimmedIds };
   }
 
   /* ---------- Fusion tidy: remove sliver triangles and very short edges in the areas exported as facets ----------
@@ -8824,7 +8858,7 @@ const Features = ((C) => {
     }
   }
 
-  return { detect, writeSTEP, groupFace, floodSelect, floodFlat, sharpenEdges, straightenBorders, cutBorders, cleanSlivers, splitPatches, releaseEdgeZone, trimFlatBorders, refineEdgeZone, analyzeFillets, recutFillets, makeStrips, snapStrips, rebuildRounds, planarizeFlats, rebuildProfile, smoothBorders, smoothFacets, alignFacets, projectFacets, bumpiness, pickFillets, removeFolds, nearEdges, mergeFlush, demoteBadPlanes, exactResidual, nearFlat, tidyFacets, fusionCheck, regionsOfFaces, demoteRegions, alignment, fitSphere, fitCone, fitConeDir, eigSym3, fitPlane, fitCircle, topology, regionLoops };
+  return { detect, writeSTEP, trimPlan, groupFace, floodSelect, floodFlat, sharpenEdges, straightenBorders, cutBorders, cleanSlivers, splitPatches, releaseEdgeZone, trimFlatBorders, refineEdgeZone, analyzeFillets, recutFillets, makeStrips, snapStrips, rebuildRounds, planarizeFlats, rebuildProfile, smoothBorders, smoothFacets, alignFacets, projectFacets, bumpiness, pickFillets, removeFolds, nearEdges, mergeFlush, demoteBadPlanes, exactResidual, nearFlat, tidyFacets, fusionCheck, regionsOfFaces, demoteRegions, alignment, fitSphere, fitCone, fitConeDir, eigSym3, fitPlane, fitCircle, topology, regionLoops };
 })(Core);
 
 /* ---------- Threads: find a scanned thread and swap it for a plain cylinder Fusion can thread ----------
@@ -9524,6 +9558,81 @@ const Threads = ((C, F) => {
   return { analyze, replace, pick, blank, matchStd, describe, STD, cutPlane, fitCylinder, cylOp, autoCylinders, isExact };
 })(Core, Features);
 
+// CurveFaces: recognise whole curved faces with ANY outline (fillets, partial bores, blends), not only full holes/rods.
+const CurveFaces=(()=>{
+const dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2],sub=(a,b)=>[a[0]-b[0],a[1]-b[1],a[2]-b[2]],add=(a,b,s=1)=>[a[0]+b[0]*s,a[1]+b[1]*s,a[2]+b[2]*s];
+const cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]],len=a=>Math.hypot(a[0],a[1],a[2]),norm=a=>{const l=len(a)||1e-300;return[a[0]/l,a[1]/l,a[2]/l]};
+const perp=a=>norm(cross(a,Math.abs(a[0])<.7?[1,0,0]:[0,1,0]));
+function solve(A,b){const n=b.length,M=A.map((r,i)=>[...r,b[i]]);for(let c=0;c<n;c++){let p=c;for(let i=c+1;i<n;i++)if(Math.abs(M[i][c])>Math.abs(M[p][c]))p=i;if(Math.abs(M[p][c])<1e-14)return null;[M[c],M[p]]=[M[p],M[c]];for(let i=c+1;i<n;i++){const f=M[i][c]/M[c][c];for(let j=c;j<=n;j++)M[i][j]-=f*M[c][j]}}const x=Array(n);for(let i=n-1;i>=0;i--){let s=M[i][n];for(let j=i+1;j<n;j++)s-=M[i][j]*x[j];x[i]=s/M[i][i]}return x}
+function eig(m){let a=m.map(r=>r.slice()),V=[[1,0,0],[0,1,0],[0,0,1]];for(let s=0;s<40;s++){let off=0;for(const[p,q]of[[0,1],[0,2],[1,2]]){off+=a[p][q]**2;if(Math.abs(a[p][q])<1e-300)continue;const th=(a[q][q]-a[p][p])/(2*a[p][q]),t=Math.sign(th||1)/(Math.abs(th)+Math.sqrt(th*th+1)),c=1/Math.sqrt(t*t+1),z=t*c;for(let k=0;k<3;k++){const x=a[k][p],y=a[k][q];a[k][p]=c*x-z*y;a[k][q]=z*x+c*y}for(let k=0;k<3;k++){const x=a[p][k],y=a[q][k];a[p][k]=c*x-z*y;a[q][k]=z*x+c*y}for(let k=0;k<3;k++){const x=V[k][p],y=V[k][q];V[k][p]=c*x-z*y;V[k][q]=z*x+c*y}}if(off<1e-26)break}
+ const o=[0,1,2].sort((i,j)=>a[i][i]-a[j][j]);return{w:o.map(i=>a[i][i]),v:o.map(i=>[V[0][i],V[1][i],V[2][i]])}}
+// surfaces: signed distance + geometric normal (pointing away from axis / centre / along n)
+// smooth graph surface over its own base plane: w = f(u,v), polynomial (written to STEP as an exact Bezier surface)
+const pB=(x,g)=>{const a=[1];for(let i=1;i<=g;i++)a.push(a[i-1]*x);return a};
+function pEv(S,p){const v=sub(p,S.o),u=dot(v,S.e1)/S.L,w=dot(v,S.e2)/S.L,U=pB(u,S.g),W=pB(w,S.g);let f=0,fu=0,fw=0,k=0;for(let i=0;i<=S.g;i++)for(let j=0;i+j<=S.g;j++){const c=S.C[k++];f+=c*U[i]*W[j];if(i)fu+=c*i*U[i-1]*W[j];if(j)fw+=c*j*U[i]*W[j-1]}return{h:dot(v,S.n)-f,fu:fu/S.L,fw:fw/S.L}}
+function fitPoly(P,wt,n,g){let c=[0,0,0];for(const p of P)c=add(c,p,1/P.length);const e1=perp(n),e2=cross(n,e1);let L=0;for(const p of P){const v=sub(p,c);L=Math.max(L,Math.abs(dot(v,e1)),Math.abs(dot(v,e2)))}const m=(g+1)*(g+2)/2,A=Array.from({length:m},()=>Array(m).fill(0)),b=Array(m).fill(0);const ex=[];for(let i=0;i<=g;i++)for(let j=0;i+j<=g;j++)ex.push(i+j);
+ P.forEach((p,q)=>{const v=sub(p,c),U=pB(dot(v,e1)/L,g),W=pB(dot(v,e2)/L,g),z=dot(v,n),r=[];for(let i=0;i<=g;i++)for(let j=0;i+j<=g;j++)r.push(U[i]*W[j]);for(let i=0;i<m;i++){b[i]+=wt[q]*r[i]*z;for(let j=0;j<m;j++)A[i][j]+=wt[q]*r[i]*r[j]}});for(let i=0;i<m;i++)A[i][i]+=ex[i]>1?P.length*1e-6*ex[i]*ex[i]:1e-10;const C=solve(A,b);return C?{t:'poly',o:c,e1,e2,n,L,g,C,sg:1}:null}
+function dist(S,p){if(S.t==='plane')return dot(S.n,p)-S.d;if(S.t==='poly'){const e=pEv(S,p);return e.h/Math.sqrt(1+e.fu*e.fu+e.fw*e.fw)}const v=sub(p,S.c);if(S.t==='sph')return len(v)-S.r;const h=dot(v,S.a),q=Math.sqrt(Math.max(0,dot(v,v)-h*h));
+ if(S.t==='cyl')return q-S.r;if(S.t==='cone')return(q-S.r-h*S.k)/Math.sqrt(1+S.k*S.k);return Math.hypot(q-S.R,h)-S.r}
+function nrm(S,p){if(S.t==='plane')return S.n;if(S.t==='poly'){const e=pEv(S,p);return norm(add(add(S.n,S.e1,-e.fu),S.e2,-e.fw))}const v=sub(p,S.c);if(S.t==='sph')return norm(v);const h=dot(v,S.a),u=norm(add(v,S.a,-h));if(S.t==='cyl')return u;if(S.t==='cone')return norm(add(u,S.a,-S.k));
+ const q=add(v,S.a,-h),l=len(q);return norm(add(add(v,u,-S.R),S.a,0))}
+const project=(S,p)=>add(p,nrm(S,p),-dist(S,p));
+function fitPlane(P){let c=[0,0,0];for(const p of P)c=add(c,p);c=c.map(x=>x/P.length);const m=[[0,0,0],[0,0,0],[0,0,0]];for(const p of P){const v=sub(p,c);for(let i=0;i<3;i++)for(let j=0;j<3;j++)m[i][j]+=v[i]*v[j]}const n=eig(m).v[0];return{t:'plane',n,d:dot(n,c)}}
+const pack={cyl:S=>{const e=perp(S.a),f=cross(S.a,e);return{n:5,mk:x=>({t:'cyl',a:norm(add(add(S.a,e,x[0]),f,x[1])),c:add(add(S.c,e,x[2]),f,x[3]),r:S.r+x[4]})}},
+ cone:S=>{const e=perp(S.a),f=cross(S.a,e);return{n:6,mk:x=>({t:'cone',a:norm(add(add(S.a,e,x[0]),f,x[1])),c:add(add(S.c,e,x[2]),f,x[3]),r:S.r+x[4],k:S.k+x[5]})}},
+ tor:S=>{const e=perp(S.a),f=cross(S.a,e);return{n:7,mk:x=>({t:'tor',a:norm(add(add(S.a,e,x[0]),f,x[1])),c:add(add(add(S.c,e,x[2]),f,x[3]),S.a,x[4]),R:S.R+x[5],r:S.r+x[6]})}},
+ sph:S=>({n:4,mk:x=>({t:'sph',c:[S.c[0]+x[0],S.c[1]+x[1],S.c[2]+x[2]],r:S.r+x[3]})})};
+function sample(P,n){if(P.length<=n)return P;const o=[];for(let i=0;i<n;i++)o.push(P[Math.floor(i*P.length/n)]);return o}
+function lm(S,P0,it=12,extra){const P=sample(P0,240);const E=T=>{const r=P.map(p=>dist(T,p));if(extra)r.push(...extra(T));return r};const sse=r=>r.reduce((s,x)=>s+x*x,0);let r=E(S),e=sse(r),lam=1e-4;
+ for(let q=0;q<it;q++){const K=pack[S.t](S),n=K.n,J=[];for(let j=0;j<n;j++){const x=Array(n).fill(0),h=1e-5;x[j]=h;const rj=E(K.mk(x));J.push(rj.map((v,i)=>(v-r[i])/h))}
+  const A=J.map((a,i)=>J.map((b,j)=>{let s=0;for(let k=0;k<a.length;k++)s+=a[k]*b[k];return s})),g=J.map(a=>{let s=0;for(let k=0;k<a.length;k++)s-=a[k]*r[k];return s});let ok=false;
+  for(let t=0;t<6;t++){const x=solve(A.map((row,i)=>row.map((v,j)=>i===j?v*(1+lam)+1e-12:v)),g);if(x&&x.every(isFinite)){const T=K.mk(x),r2=E(T),e2=sse(r2);if(e2<e&&T.r>0&&(T.R===undefined||T.R>0)){const d=e-e2;S=T;r=r2;e=e2;lam=Math.max(lam/8,1e-9);ok=d>1e-10*e+1e-14;break}}lam*=8}
+  if(!ok)break}
+ return S}
+function kasa(P,a){const e=perp(a),f=cross(a,e),n=P.length;let mx=0,my=0;const q=P.map(p=>[dot(p,e),dot(p,f)]);for(const p of q){mx+=p[0]/n;my+=p[1]/n}let A=[[0,0,0],[0,0,0],[0,0,0]],b=[0,0,0];for(const p of q){const x=p[0]-mx,y=p[1]-my,z=x*x+y*y,v=[x,y,1];for(let i=0;i<3;i++){b[i]-=v[i]*z;for(let j=0;j<3;j++)A[i][j]+=v[i]*v[j]}}const s=solve(A,b);if(!s)return null;const cx=-s[0]/2,cy=-s[1]/2,r2=cx*cx+cy*cy-s[2];if(!(r2>0))return null;let h=0;for(const p of P)h+=dot(p,a)/n;return{t:'cyl',a,c:add(add(add([0,0,0],e,cx+mx),f,cy+my),a,h),r:Math.sqrt(r2)}}
+function topo(m){const F=m.tris.length/3,V=m.verts,T=m.tris,adj=new Int32Array(F*3).fill(-1),mp=new Map(),n=[],ar=new Float64Array(F),N=V.length/3;
+ for(let f=0;f<F;f++){for(let k=0;k<3;k++)mp.set(T[f*3+k]*N+T[f*3+(k+1)%3],f*3+k)}
+ for(let f=0;f<F;f++){for(let k=0;k<3;k++){const o=mp.get(T[f*3+(k+1)%3]*N+T[f*3+k]);if(o!==undefined)adj[f*3+k]=(o/3)|0}const p=k=>[V[T[f*3+k]*3],V[T[f*3+k]*3+1],V[T[f*3+k]*3+2]];const c=cross(sub(p(1),p(0)),sub(p(2),p(0)));ar[f]=len(c)/2;n.push(norm(c))}
+ return{F,adj,n,ar,P:v=>[V[v*3],V[v*3+1],V[v*3+2]]}}
+function segment(m,o){const G=topo(m),{F,adj,n,ar,P}=G,T=m.tris,tol=o.tol,reg=new Int32Array(F).fill(-1),S=[];
+ const vp=[];for(let v=0;v<m.verts.length/3;v++)vp.push(P(v));
+ const ctr=f=>{const a=vp[T[f*3]],b=vp[T[f*3+1]],c=vp[T[f*3+2]];return[(a[0]+b[0]+c[0])/3,(a[1]+b[1]+c[1])/3,(a[2]+b[2]+c[2])/3]};
+ // a thin triangle's normal is unreliable: allow for how far a tol/3 bump on its shortest height tilts it
+ const slack=new Float64Array(F);for(let f=0;f<F;f++){let L=0;for(let k=0;k<3;k++)L=Math.max(L,len(sub(vp[T[f*3+k]],vp[T[f*3+(k+1)%3]])));slack[f]=Math.min(1.2,Math.atan2(tol*.5,2*ar[f]/L+1e-12))}
+ const pts=fs=>{const s=new Set();for(const f of fs){s.add(T[f*3]);s.add(T[f*3+1]);s.add(T[f*3+2])}return[...s].map(v=>vp[v])};
+ const okF=(X,sg,f,tl,ang)=>{for(let k=0;k<3;k++)if(Math.abs(dist(X,vp[T[f*3+k]]))>tl)return false;const c=ctr(f);if(X.t!=='plane'&&Math.abs(dist(X,c))>Math.max(3*tl,.06*X.r))return false;return dot(nrm(X,c),n[f])*sg>Math.cos(Math.min(1.3,ang+slack[f]))};
+ function grow(X,sg,seed,tl,ang){const st=seed.filter(f=>reg[f]<0&&okF(X,sg,f,tl,ang)),mk=new Set(st);while(st.length){const f=st.pop();for(let k=0;k<3;k++){const g=adj[f*3+k];if(g<0||mk.has(g)||reg[g]>=0||!okF(X,sg,g,tl,ang))continue;mk.add(g);st.push(g)}}return[...mk]}
+ const area=fs=>{let s=0;for(const f of fs)s+=ar[f];return s};
+ const sgn=(X,fs)=>{let s=0;for(const f of fs)s+=ar[f]*dot(nrm(X,ctr(f)),n[f]);return s>=0?1:-1};
+ function hood(s,k,maxA){const q=[s],mk=new Set(q);for(let i=0;i<q.length&&q.length<k;i++)for(let j=0;j<3;j++){const g=adj[q[i]*3+j];if(g<0||mk.has(g)||reg[g]>=0)continue;if(dot(n[g],n[q[i]])<Math.cos(maxA+Math.min(.5,slack[g])))continue;mk.add(g);q.push(g)}return q}
+ function cands(fs){const A=pts(fs),out=[];const m3=[[0,0,0],[0,0,0],[0,0,0]];let mn=[0,0,0],W=0;for(const f of fs){const w=Math.sqrt(ar[f]);W+=w;mn=add(mn,n[f],w);for(let i=0;i<3;i++)for(let j=0;j<3;j++)m3[i][j]+=w*n[f][i]*n[f][j]}
+  out.push(fitPlane(A));const e=eig(m3);
+  if(e.w[1]/W>2e-4){const c=kasa(A,e.v[0]);if(c&&c.r<o.rmax)out.push(c);
+   if(o.cones!==false&&A.length>=8){const mc=m3.map((r,i)=>r.map((v,j)=>v-mn[i]*mn[j]/W)),e2=eig(mc);const ax=e2.v[0],c2=kasa(A,ax);if(c2&&c2.r<o.rmax){const hs=A.map(p=>dot(sub(p,c2.c),ax)),rs=A.map((p,i)=>len(add(sub(p,c2.c),ax,-hs[i])));let mh=0,mr=0;hs.forEach((h,i)=>{mh+=h/hs.length;mr+=rs[i]/hs.length});let a=0,b=0;hs.forEach((h,i)=>{a+=(h-mh)*(rs[i]-mr);b+=(h-mh)**2});out.push({t:'cone',a:ax,c:c2.c,r:c2.r,k:b?a/b:0})}}
+   if(o.sph!==false&&e.w[0]/W>1e-3){// sphere & torus starts
+    const M=[[0,0,0,0],[0,0,0,0],[0,0,0,0],[0,0,0,0]],b=[0,0,0,0],c0=A[0];for(const p of A){const v=[...sub(p,c0),1],z=dot(v,v);for(let i=0;i<4;i++){b[i]+=v[i]*z;for(let j=0;j<4;j++)M[i][j]+=v[i]*v[j]}}const s=solve(M,b);if(s){const c=[s[0]/2,s[1]/2,s[2]/2],r2=s[3]+dot(c,c);if(r2>0&&r2<o.rmax**2)out.push({t:'sph',c:add(c0,c),r:Math.sqrt(r2)})}}}
+  return out}
+ function refine(X,fs){const A=pts(fs);return X.t==='plane'?fitPlane(A):lm(X,A)}
+ function attempt(X0,fs0){let X=X0.t==='plane'?X0:lm(X0,pts(fs0),8);if(X.r>o.rmax||(X.r<o.rmin)||Math.abs(X.k||0)>2.2)return null;let fs=fs0,sg=sgn(X,fs);let best=null;
+  for(let it=0;it<5;it++){const g=grow(X,sg,fs,tol*(it<2?.7:1),X.t==='plane'?.09:.3);if(g.length<2)return best;const Y=refine(X,g);if(!Y||Y.r>o.rmax||Y.r<o.rmin||Math.abs(Y.k||0)>2.2)return best;const a=area(g);if(best&&a<=best.a*1.002){break}best={X:Y,sg:sgn(Y,g),fs:g,a};X=Y;fs=g;sg=best.sg}
+  if(best){const g=grow(best.X,best.sg,best.fs,tol,X.t==='plane'?.09:.3);if(g.length<2)return null;best.fs=g;best.a=area(g)}
+  return best}
+ const span=(X,fs)=>{// angular range of normals about the axis
+  if(X.t==='plane')return 9;let mx=0;const s=sample(fs,60);for(const f of s)for(const g of s)mx=Math.max(mx,Math.acos(Math.max(-1,Math.min(1,dot(nrm(X,ctr(f)),nrm(X,ctr(g)))))));return mx};
+ const penalty={plane:1,cyl:1,sph:.9,cone:.88,tor:.8};
+ // candidates from seeds spread over the part, best (largest true area) accepted first
+ const order=[...Array(F).keys()].sort((a,b)=>ar[b]-ar[a]);let Q=[];const nS=o.seeds||1500,seeds=new Set(order.slice(0,300));for(let i=0;i<nS;i++)seeds.add(order[Math.floor(i*F/nS)]);
+ const evalSeed=s=>{let b=null;for(const[k,mA]of[[2,.02],[8,.45],[20,.45],[45,.35]]){const h=hood(s,k,mA);if(h.length<2)continue;for(const X of(k===2?[fitPlane(pts(h))]:cands(h))){if(k!==2&&X.t==='plane')continue;const r=attempt(X,h);if(!r||!r.fs.length)continue;if(r.X.t!=='plane'&&(r.fs.length<6||span(r.X,r.fs)<.21))continue;const sc=r.a*penalty[r.X.t];if(!b||sc>b.sc)b={...r,sc,s}}}return b};
+ for(const s of seeds){const r=evalSeed(s);if(r)Q.push(r)}
+ const accept=r=>{const id=S.length;for(const f of r.fs)reg[f]=id;S.push({...r.X,sg:r.sg})};
+ const minA=o.minArea;let guard=0;
+ while(Q.length&&guard++<4000){Q.sort((a,b)=>a.sc-b.sc);const r=Q.pop();if(r.fs.some(f=>reg[f]>=0)){const left=r.fs.filter(f=>reg[f]<0);if(!left.length)continue;const s=reg[r.s]<0?r.s:left[0],q=evalSeed(s);if(q&&q.a>=minA)Q.push(q);continue}if(r.a<minA)break;accept(r)}
+ // second round: seeds in what is left
+ for(let round=0;round<2;round++){const left=order.filter(f=>reg[f]<0);const q=[];for(const s of left){const r=evalSeed(s);if(r&&r.a>=minA)q.push(r)}q.sort((a,b)=>b.sc-a.sc);for(let r of q){if(r.fs.some(f=>reg[f]>=0)){if(reg[r.s]>=0)continue;r=evalSeed(r.s);if(!r||r.a<minA)continue}accept(r)}}
+ return{G,reg,S,okF,pts,grow,ctr,vp}}
+return{fitPoly,segment,dist,nrm,project,lm,topo,fitPlane,kasa,solve,vec:{dot,sub,add,cross,len,norm,perp}}})();
+if(typeof module!=='undefined')module.exports=CurveFaces;
+
 </script>
 <script>
 (() => {
@@ -9559,7 +9668,7 @@ const Threads = ((C, F) => {
   /* ---------------- session log ---------------- */
   // Numbers and text only (no scan geometry): what you did, what each stage took, what came out, what went wrong, and how
   // the page itself behaved (frame times, resizes, long freezes). Save it from the Session log card and send it along.
-  const APP_VERSION = "v84";
+  const APP_VERSION = "v85";
   { const vb = document.getElementById("verBadge"); if (vb) vb.textContent = APP_VERSION; }
   const Log = (() => {
     const MAX = 700, KEY = "m2s-log", ev = [], T0 = performance.now(), started = new Date();
@@ -9718,8 +9827,8 @@ self.onmessage = (e) => {
   }
   function restat(stats, regionOf, feats, mesh) {
     const used = new Set(); let facets = 0;
-    for (let t = 0; t < regionOf.length; t++) { const q = regionOf[t]; if (q >= 0) used.add(q); if (q < 0 || (feats[q].type !== "plane" && !feats[q].exact && feats[q].type !== "spline")) facets++; }
-    let planes = 0, exact = 0, nSp = 0; for (const q of used) { const f = feats[q]; if (f.type === "plane") planes++; else if (f.type === "spline") nSp++; else if (f.exact) exact++; }
+    for (let t = 0; t < regionOf.length; t++) { const q = regionOf[t]; if (q >= 0) used.add(q); if (q < 0 || (feats[q].type !== "plane" && !feats[q].exact && feats[q].type !== "spline" && !feats[q].second)) facets++; }
+    let planes = 0, exact = 0, nSp = 0; for (const q of used) { const f = feats[q]; if (f.type === "plane") planes++; else if (f.type === "spline" || f.second) nSp++; else if (f.exact) exact++; }
     return { ...stats, planes, exact, facets, stepFaces: planes + 2 * exact + facets + nSp };
   }
 
@@ -9862,7 +9971,7 @@ self.onmessage = (e) => {
     const autoSm = !!fj.smoothAuto && !fj.smoothFaces;
     if ((fj.smoothFaces || autoSm) && features && features.stats) {
       post("smooth", 0);
-      const sp = Features.splitPatches(mesh, regionOf, { maxTris: 60 });
+      const sp = Features.splitPatches(mesh, regionOf, { maxTris: fj.splitTris || 60, maxTurn: fj.splitTurn || undefined });
       let fe = { regionOf, feats }, m2 = mesh, applied = 0, folded = 0, far = 0, tris = 0;
       const lim = Math.max(tol * 4.5, 0.05);
       const SPLINE_CAP = autoSm ? 150 : (fj.splineCap || 60); // Fusion hangs for minutes converting STEP files with hundreds of B-spline faces
@@ -10080,6 +10189,48 @@ self.onmessage = (e) => {
     if (features && features.feats.some((x) => x.strip)) {
       const ss = Features.snapStrips({ mesh, regionOf, feats: features.feats });
       if (ss.changed) { mesh = ss.mesh; regionOf = ss.regionOf; features.regionOf = regionOf; dev = null; r.report.push({ op: "strips", before: null, after: null, ok: true, note: `Put ${ss.moved} strip border points back exactly on their cylinders (moved at most ${ss.worst.toFixed(3)} mm) and cut ${ss.split} long border edges so none sits off its cylinder.` }); }
+    }
+    // second recogniser: big curved faces with ANY outline (a shaft, a tapered socket) that the first one gave back as triangles
+    if (features && fj.curveFaces && fj.cylinders && mesh.tris.length < 160000) {
+      try {
+        post("curved", 0);
+        regionOf = features.regionOf; feats = features.feats;
+        const F0 = mesh.tris.length / 3;
+        const seg = CurveFaces.segment({ verts: Float64Array.from(mesh.verts), tris: mesh.tris }, { tol: Math.min(0.08, tol), rmin: 0.4, rmax: 150, minArea: 0.8 });
+        const free = (t) => { const q = regionOf[t]; return q < 0 || (feats[q].type !== "plane" && feats[q].type !== "spline" && !feats[q].exact); };
+        // a narrow strip that was taken as a flat face but lies on a cylinder the second look found also goes to that cylinder
+        const sizeOf = new Map(); for (let t = 0; t < F0; t++) { const q = regionOf[t]; if (q >= 0) sizeOf.set(q, (sizeOf.get(q) || 0) + 1); }
+        const pg = new Map();   // "plane region:cf region" -> count
+        for (let t = 0; t < F0; t++) { const q = regionOf[t], g = seg.reg[t]; if (q >= 0 && g >= 0 && feats[q].type === "plane" && seg.S[g].t === "cyl") { const k = q + ":" + g; pg.set(k, (pg.get(k) || 0) + 1); } }
+        const take = new Set(); for (const [k, n] of pg) { const [q] = k.split(":").map(Number); if (sizeOf.get(q) <= 80 && n >= 0.7 * sizeOf.get(q)) take.add(k); }
+        const byR = new Map();
+        for (let t = 0; t < F0; t++) {
+          const g = seg.reg[t]; if (g < 0 || seg.S[g].t !== "cyl") continue;
+          if (!byR.has(g)) byR.set(g, { all: 0, fr: [] }); const e = byR.get(g); e.all++;
+          const q = regionOf[t]; if (free(t) || (q >= 0 && feats[q].type === "plane" && take.has(q + ":" + g))) e.fr.push(t);
+        }
+        let claimed = 0, tris = 0; const ro2 = Int32Array.from(regionOf), feats2 = feats.slice();
+        for (const [g, e] of byR) {
+          if (globalThis.__cl) globalThis.__cl(seg.S[g].r, e.all, e.fr.length);
+          if (e.fr.length < 12 || e.fr.length < 0.6 * e.all) continue;
+          const S = seg.S[g]; const idx = feats2.length;
+          feats2.push({ type: "cylinder", faces: e.fr.length, squared: false, sign: S.sg >= 0 ? 1 : -1, exact: false, why: "its edges are not two clean rims", rounded: false, c: S.c.slice(), a: S.a.slice(), r: S.r, second: true });
+          for (const t of e.fr) ro2[t] = idx;
+          claimed++; tris += e.fr.length;
+        }
+        // only keep the ones the writer can really make into one face: the rest go back to what they were
+        if (claimed) {
+          const ok = new Set(Features.trimPlan(mesh, Features.topology(mesh), ro2, feats2, { trimCurved: true }).map((x) => x[0]));
+          const bad = new Set(); for (let q = feats.length; q < feats2.length; q++) if (!ok.has(q)) bad.add(q);
+          if (bad.size) { for (let t = 0; t < F0; t++) if (bad.has(ro2[t])) ro2[t] = regionOf[t]; claimed -= bad.size; tris = 0; for (let t = 0; t < F0; t++) if (ro2[t] >= feats.length) tris++; }
+        }
+        if (claimed) {
+          regionOf = ro2; feats = feats2; features.regionOf = regionOf; features.feats = feats;
+          features.stats = restat(features.stats, regionOf, feats, mesh); dev = null;
+          r.report.push({ op: "curved", before: features.stats.stepFaces, after: features.stats.stepFaces, ok: true, note: `A second look found ${claimed} curved area${claimed === 1 ? "" : "s"} (${tris.toLocaleString("en-US")} triangles) that fit a cylinder, such as shafts and tapers. They are written as real cylinder faces when the file is exported.` });
+        }
+        post("curved", 1);
+      } catch (e) { /* the first result stands */ }
     }
     if (!dev) { post("review", 0); dev = Core.deviation(r.reference, mesh, { tol, exact: Features.exactResidual(features), ...flatOpts(regionOf), ...edgeOpts, onProgress: (p) => post("review", p) }); }
     dev.flatTol = flatTol; dev.edgeTol = edgeTol;
@@ -10883,6 +11034,7 @@ self.onmessage = (e) => {
       smoothFaces: $("pSmooth") ? $("pSmooth").checked : false,
       smoothAuto: $("pSmoothAuto") ? $("pSmoothAuto").checked : false,
       keepBig: $("pKeepBig") ? $("pKeepBig").checked : false,
+      curveFaces: $("pCurveFaces") ? $("pCurveFaces").checked : true,
       splineCap: $("pSplineCap") ? +$("pSplineCap").value : 60,
       unfold: $("pUnfold") ? $("pUnfold").checked : true,
       rebuildStrips: $("pRebuild") ? $("pRebuild").checked : false,
@@ -10894,7 +11046,7 @@ self.onmessage = (e) => {
       edgeTol: $("pEdge").checked ? Math.max(tol, (+$("pEdgeTol").value || 0) * MMU) : 0 } : null;
     return { steps, tol, feat, tidy };
   }
-  const STAGE = { threads: "Swapping threads for cylinders", islands: "Removing debris", holes: "Filling holes", subdivide: "Subdividing", denoise: "Cleaning scan noise", smooth: "Smoothing", simplify: "Simplifying", verify: "Measuring against the scan", features: "Finding flat faces, cylinders, cones and spheres", edges: "Rebuilding sharp edges", cuts: "Cutting straight borders", slivers: "Cleaning sliver triangles", smooth: "Making smooth faces for curved areas", tidy: "Fixing sliver triangles for Fusion", review: "Building the review" };
+  const STAGE = { threads: "Swapping threads for cylinders", islands: "Removing debris", holes: "Filling holes", subdivide: "Subdividing", denoise: "Cleaning scan noise", smooth: "Smoothing", simplify: "Simplifying", verify: "Measuring against the scan", features: "Finding flat faces, cylinders, cones and spheres", edges: "Rebuilding sharp edges", cuts: "Cutting straight borders", slivers: "Cleaning sliver triangles", smooth: "Making smooth faces for curved areas", curved: "Finding big curved faces (second look)", tidy: "Fixing sliver triangles for Fusion", review: "Building the review" };
   // progress messages arrive many times a second; repainting the overlay for each one over the 3D view made it flicker.
   // Show at most a few per second, and only when the words actually changed.
   let busyShown = "", busyAt = 0, busyTimer = 0, busyWant = "";
@@ -11650,7 +11802,7 @@ Make a text file called watch_folder.txt inside the MeshToStepWatcher folder wit
         wMesh = m1; if (fe) wFe = { ...fe, regionOf: r1 };
         if (nf0.fixed) { wMesh = nf0.mesh; if (fe) { const ro = new Int32Array(wMesh.tris.length / 3); for (let t = 0; t < ro.length; t++) ro[t] = r1[nf0.srcOf[t]]; wFe = { ...fe, regionOf: ro }; } Log.add("export", { stage: "needles", fixed: nf0.fixed, skipped: nf0.skipped }); }
       } catch (e) { Log.add("error", { where: "needles", msg: (e && e.message) || String(e) }); wMesh = mesh; wFe = fe; }
-      const writeNow = (feat) => (feat ? Features.writeSTEP(wMesh, feat, { name, units: unit(), trimCurved: !!($("incOC") && $("incOC").checked) }) : Core.writeSTEP(wMesh, { name, units: unit() }));
+      const writeNow = (feat, plain, only) => (feat ? Features.writeSTEP(wMesh, feat, { name, units: unit(), trimCurved: !plain && !!($("incOC") && $("incOC").checked), trimOnly: only || null }) : Core.writeSTEP(wMesh, { name, units: unit() }));
       const res = await new Promise((ok) => setTimeout(() => ok(writeNow(wFe)), 30));
       Log.add("export", { stage: "written", trimmed: res.trimmed || 0, faces: res.faces, closed: res.closed, resultClosed: state.result ? state.result.info.closed : null, ms: Math.round(performance.now() - expT0) });
       // never hand over an open shell without saying so: a second click on "Export anyway" saves it as it is
@@ -11691,6 +11843,44 @@ Make a text file called watch_folder.txt inside the MeshToStepWatcher folder wit
               res.chunks = cur.chunks; res.faces = cur.faces; verdict = "repaired";
               ocNote = ` Checked by OpenCascade: it first rejected ${demoted} fitted face${demoted === 1 ? "" : "s"}, so ${demoted === 1 ? "that one was" : "those were"} turned back into triangles and the file now passes.`;
             } else {
+            // 1c) the curved faces that were fitted over triangles may be what the kernel rejects: write the file without them
+            let plainOk = false;
+            // 1c-i) find the one or two curved faces the kernel does not like and leave just those out (a handful of checks)
+            const allIds = (cur.trimmedIds && cur.trimmedIds.length ? cur.trimmedIds : res.trimmedIds) || [];
+            if (allIds.length) {
+              let checks = 0;
+              const tryOnly = async (ids) => {
+                checks++; st(`OpenCascade rejected the file; looking for the curved faces it does not like (check ${checks})…`);
+                const w = await new Promise((ok) => setTimeout(() => ok(writeNow(wFe, false, new Set(ids))), 30));
+                const c = await healWithOC(w.chunks.join(""), st, true);
+                return c.validBefore && w.closed ? w : null;
+              };
+              const culprits = [];
+              const search = async (ids) => {
+                if (checks > 24 || !ids.length) return;
+                if (await tryOnly(ids)) return;
+                if (ids.length === 1) { culprits.push(ids[0]); return; }
+                const h = ids.length >> 1; await search(ids.slice(0, h)); await search(ids.slice(h));
+              };
+              await search(allIds);
+              if (checks <= 24 && culprits.length && culprits.length < allIds.length) {
+                const keep = allIds.filter((x) => !culprits.includes(x));
+                const w = await tryOnly(keep);
+                Log.add("export", { stage: "trim-bisect", ids: allIds.length, culprits: culprits.length, checks, ok: !!w });
+                if (w) { res.chunks = w.chunks; res.faces = w.faces; verdict = "valid"; plainOk = true; ocNote = ` Checked by OpenCascade: it rejected ${culprits.length} of the ${allIds.length} extra curved faces (shafts, tapers); those were left as triangles and the file now passes.`; }
+              }
+            }
+            if (!plainOk && (res.trimmed || cur.trimmed)) {
+              st("OpenCascade rejected the file; trying again without the extra curved faces…");
+              const plain = await new Promise((ok) => setTimeout(() => ok(writeNow(wFe, true)), 30));
+              const pc = await healWithOC(plain.chunks.join(""), st, true);
+              Log.add("export", { stage: "plain-retry", faces: plain.faces, closed: plain.closed, validBefore: pc.validBefore });
+              if (pc.validBefore && plain.closed) {
+                res.chunks = plain.chunks; res.faces = plain.faces; verdict = "valid"; plainOk = true;
+                ocNote = " Checked by OpenCascade: the extra curved faces (shafts, tapers) were rejected, so they were left as triangles and the file now passes.";
+              }
+            }
+            if (!plainOk) {
             // 2) labelled faceted fallback: every triangle of the cleaned mesh is a face, checked the same way
             st("OpenCascade rejected the fitted file; building a faceted version…");
             await new Promise((r) => setTimeout(r, 30));
@@ -11703,6 +11893,7 @@ Make a text file called watch_folder.txt inside the MeshToStepWatcher folder wit
               res.chunks = fres.chunks; res.faces = fres.faces; suffix = "_faceted"; verdict = "faceted";
               ocNote = " OpenCascade's check did NOT pass for the fitted file, so this is the FACETED version (one face per triangle): it passed the same check, but it will not have smooth surfaces.";
             } else { verdict = "unvalidated"; ocNote = " OpenCascade's check did NOT pass for this file, and the faceted fallback did not pass either, so it is saved as written but is NOT validated. Fusion may reject it or show broken faces."; }
+            }
             }
           }
         } catch (e) { Log.add("error", { where: "opencascade", msg: (e && e.message) || String(e) }); verdict = "unchecked"; ocNote = " OpenCascade check could not run (" + ((e && e.message) || e) + "), so the file is NOT validated."; }
