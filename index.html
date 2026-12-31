@@ -245,7 +245,7 @@ table.cmp td.d-warn { color: var(--warn); font-weight: 500; }
   <header class="brand">
     <h1>Mesh to STEP Bench</h1>
     <span class="tag">scan → clean → review → STEP</span>
-    <span class="ver" id="verBadge" title="Version of this copy of the app">v87</span>
+    <span class="ver" id="verBadge" title="Version of this copy of the app">v88</span>
     <button type="button" class="primary" id="runTop" title="Same as Run clean-up in section 2">Run clean-up</button>
     <button type="button" class="primary" id="exportTop" title="Same as the Export button in the export section">Export STEP (.zip)</button>
   </header>
@@ -10018,7 +10018,7 @@ Sd.Ba(),H.Jc=!1,Module.onRuntimeInitialized?.(),Aa())}());;return Module}export 
   /* ---------------- session log ---------------- */
   // Numbers and text only (no scan geometry): what you did, what each stage took, what came out, what went wrong, and how
   // the page itself behaved (frame times, resizes, long freezes). Save it from the Session log card and send it along.
-  const APP_VERSION = "v87";
+  const APP_VERSION = "v88";
   { const vb = document.getElementById("verBadge"); if (vb) vb.textContent = APP_VERSION; }
   const Log = (() => {
     const MAX = 700, KEY = "m2s-log", ev = [], T0 = performance.now(), started = new Date();
@@ -10298,7 +10298,7 @@ self.onmessage = (e) => {
       const cb = Features.cutBorders({ mesh, regionOf, feats }, { tol });
       post("cuts", 1);
       let cutsCross = false;
-      if (cb.changed && mesh.tris.length / 3 < 250000) {
+      if (cb.changed && !fj.noUncross && mesh.tris.length / 3 < 250000) {
         // sliding points onto the cut lines must not push surfaces through each other
         try { const x0 = Core.selfIntersections(mesh, { maxPairs: 3000, ms: 10000 }).pairs, x1 = Core.selfIntersections(cb.mesh, { maxPairs: 3000, ms: 10000 }).pairs; if (x1 > x0) { cutsCross = true; r.report.push({ op: "cuts", before: features.stats.stepFaces, after: features.stats.stepFaces, ok: null, note: `Skipped: cutting the flat faces along their border lines would have made ${x1 - x0} surfaces cut through each other, and a CAD kernel rejects that.` }); } } catch (e) {}
       }
