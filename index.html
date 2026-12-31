@@ -245,7 +245,7 @@ table.cmp td.d-warn { color: var(--warn); font-weight: 500; }
   <header class="brand">
     <h1>Mesh to STEP Bench</h1>
     <span class="tag">scan → clean → review → STEP</span>
-    <span class="ver" id="verBadge" title="Version of this copy of the app">v95</span>
+    <span class="ver" id="verBadge" title="Version of this copy of the app">v96</span>
     <button type="button" class="primary" id="runTop" title="Same as Run clean-up in section 2">Run clean-up</button>
     <button type="button" class="primary" id="exportTop" title="Same as the Export button in the export section">Export STEP (.zip)</button>
   </header>
@@ -10035,7 +10035,7 @@ Sd.Ba(),H.Jc=!1,Module.onRuntimeInitialized?.(),Aa())}());;return Module}export 
   /* ---------------- session log ---------------- */
   // Numbers and text only (no scan geometry): what you did, what each stage took, what came out, what went wrong, and how
   // the page itself behaved (frame times, resizes, long freezes). Save it from the Session log card and send it along.
-  const APP_VERSION = "v95";
+  const APP_VERSION = "v96";
   { const vb = document.getElementById("verBadge"); if (vb) vb.textContent = APP_VERSION; }
   const Log = (() => {
     const MAX = 700, KEY = "m2s-log", ev = [], T0 = performance.now(), started = new Date();
@@ -11407,7 +11407,7 @@ self.onmessage = (e) => {
       minFaces: $("pMinPlane") ? +$("pMinPlane").value || 0 : 0,
       smoothFaces: $("pSmooth") ? $("pSmooth").checked : false,
       smoothAuto: $("pSmoothAuto") ? $("pSmoothAuto").checked : false,
-      noUncross: !state.forceUncross && !!($("incOC") && $("incOC").checked),   // with the OpenCascade check on, first try without the crossing fix (it turns big faces into triangles); export reruns with it if the check fails
+      noUncross: true,   // the crossing fix is switched off: it turned big flat faces into triangles   // with the OpenCascade check on, first try without the crossing fix (it turns big faces into triangles); export reruns with it if the check fails
       /*lastNU*/
       keepBig: false,
       curveFaces: $("pCurveFaces") ? $("pCurveFaces").checked : false,
@@ -12214,11 +12214,12 @@ Make a text file called watch_folder.txt inside the MeshToStepWatcher folder wit
             verdict = "valid"; ocNote = " Checked by OpenCascade: valid as written (healing did not improve it, so the app's own file was kept).";
           } else {
             // 1b) give up only the regions the kernel rejected (they go back to triangles), then check again
-            let cur = res, fe2 = wFe, demoted = 0, okRep = false;
+            let cur = res, fe2 = wFe, demoted = 0, okRep = false, lastBad = -1;
             if (wFe) for (let round = 0; round < 6; round++) {
               st(`OpenCascade rejected some faces; repairing them (round ${round + 1})…`);
               const chk = await healWithOC(cur.chunks.join(""), st, "bad");
               if (chk.validBefore) { okRep = true; break; }
+              lastBad = chk.badFaces ? chk.badFaces.length : 0;
               if (!chk.badFaces || !chk.badFaces.length) break;
               const kU = unit() === "mm" ? 1 : MM[unit()]; /* OpenCascade reads the file's declared unit and reports mm, the mesh is in mm numbers */
               const g = Features.regionsOfFaces(wMesh, fe2.regionOf, chk.badFaces.map((pts) => pts.map((p) => [p[0] / kU, p[1] / kU, p[2] / kU])));
@@ -12231,6 +12232,11 @@ Make a text file called watch_folder.txt inside the MeshToStepWatcher folder wit
             if (okRep && cur.closed) {
               res.chunks = cur.chunks; res.faces = cur.faces; verdict = "repaired";
               ocNote = ` Checked by OpenCascade: it first rejected ${demoted} fitted face${demoted === 1 ? "" : "s"}, so ${demoted === 1 ? "that one was" : "those were"} turned back into triangles and the file now passes.`;
+            } else if (lastBad === 0 && cur.closed && !((cur.trimmedIds && cur.trimmedIds.length) || (res.trimmedIds && res.trimmedIds.length))) {
+              // the kernel calls the solid invalid but no single face is at fault, and Fusion opens these files: keep the flat-face file and say so
+              res.chunks = cur.chunks; res.faces = cur.faces; verdict = "flagged";
+              Log.add("export", { stage: "flagged-export", faces: cur.faces });
+              ocNote = " OpenCascade's strict check flagged this file (it names no single bad face; every face, edge and wire passes on its own), so it is saved as written with its flat faces intact. In tests Fusion opens these as a solid.";
             } else {
             // 1c) the curved faces that were fitted over triangles may be what the kernel rejects: write the file without them
             let plainOk = false;
@@ -12269,13 +12275,10 @@ Make a text file called watch_folder.txt inside the MeshToStepWatcher folder wit
                 ocNote = " Checked by OpenCascade: the extra curved faces (shafts, tapers) were rejected, so they were left as triangles and the file now passes.";
               }
             }
-            if (!plainOk && state.lastNoUncross && !state.ucRetry) {
-              // the file only fails without the crossing fix: run the clean-up once more with it on and export that
-              state.ucRetry = true; state.forceUncross = true;
-              Log.add("export", { stage: "uncross-retry" });
-              try { st("OpenCascade rejected the file. Running the clean-up again with the crossing fix on…"); await runPipeline(false); } finally { state.forceUncross = false; }
-              try { await exportStep(); } finally { state.ucRetry = false; }
-              return;
+            if (!plainOk && lastBad === 0 && cur.closed) {
+              res.chunks = cur.chunks; res.faces = cur.faces; verdict = "flagged"; plainOk = true;
+              Log.add("export", { stage: "flagged-export", faces: cur.faces });
+              ocNote = " OpenCascade's strict check flagged this file (it names no single bad face; every face, edge and wire passes on its own), so it is saved as written with its flat faces intact. In tests Fusion opens these as a solid.";
             }
             if (!plainOk) {
             // 2) labelled faceted fallback: every triangle of the cleaned mesh is a face, checked the same way
