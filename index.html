@@ -245,7 +245,7 @@ table.cmp td.d-warn { color: var(--warn); font-weight: 500; }
   <header class="brand">
     <h1>Mesh to STEP Bench</h1>
     <span class="tag">scan → clean → review → STEP</span>
-    <span class="ver" id="verBadge" title="Version of this copy of the app">v91</span>
+    <span class="ver" id="verBadge" title="Version of this copy of the app">v92</span>
     <button type="button" class="primary" id="runTop" title="Same as Run clean-up in section 2">Run clean-up</button>
     <button type="button" class="primary" id="exportTop" title="Same as the Export button in the export section">Export STEP (.zip)</button>
   </header>
@@ -5220,14 +5220,27 @@ const Features = ((C) => {
         // a loop that retraces itself (all corners on one line) bounds no area; the sliver face filling it vanishes the same way
         let per = 0; for (const h of loop) { const p = P3(h[0]), q = P3(h[1]); per += Math.hypot(p[0]-q[0], p[1]-q[1], p[2]-q[2]); }
         if (Math.abs(ar) < 1e-9 * per * per + 1e-12) { vanished++; continue; }
-        bounds.push({ oes, ar });
+        bounds.push({ oes, ar, loop });
       }
       if (!bounds.length) return;
       bounds.sort((x, y) => y.ar - x.ar);
-      const fbs = bounds.map((b, i) => bound(b.oes, i === 0));
+      { const first = bounds.shift(); bounds.sort((x, y) => x.ar - y.ar); bounds.unshift(first); }   // outer first, then the biggest hole first (OpenCascade rejects some faces whose small hole comes before a big one)
+      if (globalThis.__pb) globalThis.__pb(r, bounds, R);
+      // a flat region made of separate islands has several outer loops: each one is its own face, and every hole goes with the island that holds it
+      const groups = bounds.filter((b) => b.ar > 0).map((b) => ({ out: b, holes: [] }));
+      if (groups.length > 1) {
+        const un = perp(R.n), vn = cross(R.n, un), pt2 = (h) => { const p = P3(h[0]); return [dot(p, un), dot(p, vn)]; };
+        const inside = (poly, q) => { let c = false; for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) { const a = poly[i], b = poly[j]; if ((a[1] > q[1]) !== (b[1] > q[1]) && q[0] < (b[0] - a[0]) * (q[1] - a[1]) / (b[1] - a[1]) + a[0]) c = !c; } return c; };
+        for (const b of bounds) { if (b.ar > 0) continue; const q = pt2(b.loop[0]); let best = null; for (const g of groups) if (inside(g.out.loop.map(pt2), q) && (!best || g.out.ar < best.out.ar)) best = g; (best || groups[0]).holes.push(b); }
+      } else groups.length = 0;
       const p0 = [R.n[0]*R.d, R.n[1]*R.d, R.n[2]*R.d];
       const pl = id();
       push(`#${pl}=PLANE('',#${place(p0, R.n, perp(R.n))});`);
+      if (groups.length > 1) {
+        for (const g of groups) { const f = id(); push(`#${f}=ADVANCED_FACE('',(${[bound(g.out.oes, true)].concat(g.holes.map((h) => bound(h.oes, false))).map((x) => "#" + x).join(",")}),#${pl},.T.);`); faceIds.push(f); }
+        return;
+      }
+      const fbs = bounds.map((b, i) => bound(b.oes, i === 0));
       const f = id();
       push(`#${f}=ADVANCED_FACE('',(${fbs.map((x) => "#" + x).join(",")}),#${pl},.T.);`);
       faceIds.push(f);
@@ -10024,7 +10037,7 @@ Sd.Ba(),H.Jc=!1,Module.onRuntimeInitialized?.(),Aa())}());;return Module}export 
   /* ---------------- session log ---------------- */
   // Numbers and text only (no scan geometry): what you did, what each stage took, what came out, what went wrong, and how
   // the page itself behaved (frame times, resizes, long freezes). Save it from the Session log card and send it along.
-  const APP_VERSION = "v91";
+  const APP_VERSION = "v92";
   { const vb = document.getElementById("verBadge"); if (vb) vb.textContent = APP_VERSION; }
   const Log = (() => {
     const MAX = 700, KEY = "m2s-log", ev = [], T0 = performance.now(), started = new Date();
@@ -12207,7 +12220,8 @@ Make a text file called watch_folder.txt inside the MeshToStepWatcher folder wit
               const chk = await healWithOC(cur.chunks.join(""), st, "bad");
               if (chk.validBefore) { okRep = true; break; }
               if (!chk.badFaces || !chk.badFaces.length) break;
-              const g = Features.regionsOfFaces(wMesh, fe2.regionOf, chk.badFaces);
+              const kU = unit() === "mm" ? 1 : MM[unit()]; /* OpenCascade reads the file's declared unit and reports mm, the mesh is in mm numbers */
+              const g = Features.regionsOfFaces(wMesh, fe2.regionOf, chk.badFaces.map((pts) => pts.map((p) => [p[0] / kU, p[1] / kU, p[2] / kU])));
               Log.add("export", { stage: "repair-round", round, badFaces: chk.badFaces.length, regions: g.regions.length, unmatched: g.unmatched, viaNeighbour: g.viaNeighbour, corners: chk.badFaces.map((p) => p.length).slice(0, 5).join() });
               if (!g.regions.length) break;
               fe2 = { ...fe2, regionOf: Features.demoteRegions(fe2.regionOf, g.regions).regionOf }; demoted += g.regions.length;
