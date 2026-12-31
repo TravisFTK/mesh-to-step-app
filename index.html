@@ -243,7 +243,7 @@ table.cmp td.d-warn { color: var(--warn); font-weight: 500; }
   <header class="brand">
     <h1>Mesh to STEP Bench</h1>
     <span class="tag">scan → clean → review → STEP</span>
-    <span class="ver" id="verBadge" title="Version of this copy of the app">v76</span>
+    <span class="ver" id="verBadge" title="Version of this copy of the app">v77</span>
   </header>
   <aside class="rail" tabindex="0" aria-label="Options">
 
@@ -9442,7 +9442,7 @@ const Threads = ((C, F) => {
   /* ---------------- session log ---------------- */
   // Numbers and text only (no scan geometry): what you did, what each stage took, what came out, what went wrong, and how
   // the page itself behaved (frame times, resizes, long freezes). Save it from the Session log card and send it along.
-  const APP_VERSION = "v76";
+  const APP_VERSION = "v77";
   { const vb = document.getElementById("verBadge"); if (vb) vb.textContent = APP_VERSION; }
   const Log = (() => {
     const MAX = 700, KEY = "m2s-log", ev = [], T0 = performance.now(), started = new Date();
