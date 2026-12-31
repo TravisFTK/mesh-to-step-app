@@ -245,7 +245,7 @@ table.cmp td.d-warn { color: var(--warn); font-weight: 500; }
   <header class="brand">
     <h1>Mesh to STEP Bench</h1>
     <span class="tag">scan → clean → review → STEP</span>
-    <span class="ver" id="verBadge" title="Version of this copy of the app">v89</span>
+    <span class="ver" id="verBadge" title="Version of this copy of the app">v90</span>
     <button type="button" class="primary" id="runTop" title="Same as Run clean-up in section 2">Run clean-up</button>
     <button type="button" class="primary" id="exportTop" title="Same as the Export button in the export section">Export STEP (.zip)</button>
   </header>
@@ -10018,7 +10018,7 @@ Sd.Ba(),H.Jc=!1,Module.onRuntimeInitialized?.(),Aa())}());;return Module}export 
   /* ---------------- session log ---------------- */
   // Numbers and text only (no scan geometry): what you did, what each stage took, what came out, what went wrong, and how
   // the page itself behaved (frame times, resizes, long freezes). Save it from the Session log card and send it along.
-  const APP_VERSION = "v89";
+  const APP_VERSION = "v90";
   { const vb = document.getElementById("verBadge"); if (vb) vb.textContent = APP_VERSION; }
   const Log = (() => {
     const MAX = 700, KEY = "m2s-log", ev = [], T0 = performance.now(), started = new Date();
@@ -12248,6 +12248,14 @@ Make a text file called watch_folder.txt inside the MeshToStepWatcher folder wit
                 res.chunks = plain.chunks; res.faces = plain.faces; verdict = "valid"; plainOk = true;
                 ocNote = " Checked by OpenCascade: the extra curved faces (shafts, tapers) were rejected, so they were left as triangles and the file now passes.";
               }
+            }
+            if (!plainOk && $("pNoUncross") && $("pNoUncross").checked && !state.ucRetry) {
+              // the fitted file only fails with the crossing fix skipped: run once more with it on and export that
+              state.ucRetry = true; const cbU = $("pNoUncross");
+              Log.add("export", { stage: "uncross-retry" });
+              try { cbU.checked = false; st("OpenCascade rejected the file. Running once more with the crossing fix on…"); await runPipeline(false); } finally { cbU.checked = true; }
+              try { await exportStep(); } finally { state.ucRetry = false; }
+              return;
             }
             if (!plainOk) {
             // 2) labelled faceted fallback: every triangle of the cleaned mesh is a face, checked the same way
