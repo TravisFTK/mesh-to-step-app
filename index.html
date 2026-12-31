@@ -1,5 +1,5 @@
 <meta charset="utf-8"><!-- <html> -->
-<title>Mesh to STEP Bench</title>
+<title>Stepper</title>
 <meta name="claude:search" content="A browser tool for 3D scans: open an STL, clean it up (remove debris, fill holes, smooth, subdivide, simplify within a deviation tolerance), recognize flat faces and cylindrical holes as real CAD faces, review how much the scan changed with a deviation heatmap, histogram and before/after dimension table, measure points, and export a STEP solid with planar and cylindrical faces for Fusion 360 or other CAD. Looks like a compact CAD utility with a control rail beside a 3D viewport. Also known as an STL to STEP converter, scan-to-CAD prep or mesh deviation checker.">
 <meta name="claude:viewport-fit-sides" content="cover">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -243,9 +243,9 @@ table.cmp td.d-warn { color: var(--warn); font-weight: 500; }
 
 <div class="app">
   <header class="brand">
-    <h1>Mesh to STEP Bench</h1>
+    <h1>Stepper</h1>
     <span class="tag">scan → clean → review → STEP</span>
-    <span class="ver" id="verBadge" title="Version of this copy of the app">v98</span>
+    <span class="ver" id="verBadge" title="Version of this copy of the app">v99</span>
     <button type="button" class="primary" id="runTop" title="Same as Run clean-up in section 2">Run clean-up</button>
     <button type="button" class="primary" id="exportTop" title="Same as the Export button in the export section">Export STEP (.zip)</button>
     <button type="button" class="primary" id="exportStepTop" title="Saves just the .step file (no zip, no cleaned STL)">Export STEP only</button>
@@ -8889,7 +8889,47 @@ const Features = ((C) => {
     }
   }
 
-  return { detect, writeSTEP, trimPlan, groupFace, floodSelect, floodFlat, sharpenEdges, straightenBorders, cutBorders, cleanSlivers, splitPatches, releaseEdgeZone, trimFlatBorders, refineEdgeZone, analyzeFillets, recutFillets, makeStrips, snapStrips, rebuildRounds, planarizeFlats, rebuildProfile, smoothBorders, smoothFacets, alignFacets, projectFacets, bumpiness, pickFillets, removeFolds, nearEdges, mergeFlush, demoteBadPlanes, exactResidual, nearFlat, tidyFacets, fusionCheck, regionsOfFaces, demoteRegions, alignment, fitSphere, fitCone, fitConeDir, eigSym3, fitPlane, fitCircle, topology, regionLoops };
+
+  // A fitted face must be one connected piece whose edge never pinches shut on itself: detached small pieces and pinch points go back to triangles (the points stay where they are, so nothing moves).
+  function cleanRegions(mesh, regionOf) {
+    const T = mesh.tris, F = regionOf.length, ro = Int32Array.from(regionOf); let dropped = 0;
+    const ek = (a, b) => (a < b ? a * 4294967296 + b : b * 4294967296 + a);
+    // 1) pieces that are not connected by an edge: only the biggest piece of a face stays
+    const e2t = new Map();
+    for (let t = 0; t < F; t++) { if (ro[t] < 0) continue; for (let k = 0; k < 3; k++) { const key = ek(T[t*3+k], T[t*3+(k+1)%3]); let l = e2t.get(key); if (!l) e2t.set(key, l = []); l.push(t); } }
+    const comp = new Int32Array(F).fill(-1), byReg = new Map(); let nc = 0;
+    for (let t = 0; t < F; t++) {
+      if (ro[t] < 0 || comp[t] >= 0) continue;
+      const id = nc++, st = [t], list = [t]; comp[t] = id;
+      while (st.length) { const x = st.pop(); for (let k = 0; k < 3; k++) for (const y of e2t.get(ek(T[x*3+k], T[x*3+(k+1)%3]))) if (comp[y] < 0 && ro[y] === ro[x]) { comp[y] = id; st.push(y); list.push(y); } }
+      const q = ro[t]; let l = byReg.get(q); if (!l) byReg.set(q, l = []); l.push(list);
+    }
+    for (const lists of byReg.values()) { if (lists.length < 2) continue; lists.sort((a, b) => b.length - a.length); for (let i = 1; i < lists.length; i++) for (const t of lists[i]) { ro[t] = -1; dropped++; } }
+    // 2) points where the edge of a face touches itself: the triangles of that face around the point go back
+    for (let it = 0; it < 20; it++) {
+      const ec = new Map();
+      for (let t = 0; t < F; t++) { const q = ro[t]; if (q < 0) continue; for (let k = 0; k < 3; k++) { const key = q + ":" + ek(T[t*3+k], T[t*3+(k+1)%3]); ec.set(key, (ec.get(key) || 0) + 1); } }
+      const deg = new Map();
+      for (let t = 0; t < F; t++) { const q = ro[t]; if (q < 0) continue; for (let k = 0; k < 3; k++) { const a = T[t*3+k], b = T[t*3+(k+1)%3]; if (ec.get(q + ":" + ek(a, b)) !== 1) continue; for (const x of [a, b]) { const kk = q + ":" + x; deg.set(kk, (deg.get(kk) || 0) + 1); } } }
+      const pv = new Set(); for (const [kk, d] of deg) if (d > 2) pv.add(kk);   // a clean edge passes through a point once: two boundary edges meet there
+      if (!pv.size) break;
+      let n = 0; for (let t = 0; t < F; t++) { const q = ro[t]; if (q < 0) continue; for (let k = 0; k < 3; k++) if (pv.has(q + ":" + T[t*3+k])) { ro[t] = -1; n++; break; } }
+      dropped += n; if (!n) break;
+    }
+    return { regionOf: ro, dropped };
+  }
+  // faces whose edge has more than one loop (they have holes): these are the usual suspects when the kernel rejects a solid without naming a face
+  function holeRegions(mesh, regionOf) {
+    const T = mesh.tris, F = regionOf.length, ek = (a, b) => (a < b ? a * 4294967296 + b : b * 4294967296 + a);
+    const ec = new Map();
+    for (let t = 0; t < F; t++) { const q = regionOf[t]; if (q < 0) continue; for (let k = 0; k < 3; k++) { const key = q + ":" + ek(T[t*3+k], T[t*3+(k+1)%3]); ec.set(key, (ec.get(key) || 0) + 1); } }
+    const adj = new Map();
+    for (let t = 0; t < F; t++) { const q = regionOf[t]; if (q < 0) continue; for (let k = 0; k < 3; k++) { const a = T[t*3+k], b = T[t*3+(k+1)%3]; if (ec.get(q + ":" + ek(a, b)) !== 1) continue; for (const [x, y] of [[a, b], [b, a]]) { const kk = q + ":" + x; let l = adj.get(kk); if (!l) adj.set(kk, l = []); l.push(q + ":" + y); } } }
+    const seen = new Set(), loops = new Map();
+    for (const k of adj.keys()) { if (seen.has(k)) continue; const q = +k.split(":")[0]; loops.set(q, (loops.get(q) || 0) + 1); const st = [k]; seen.add(k); while (st.length) { const x = st.pop(); for (const y of adj.get(x)) if (!seen.has(y)) { seen.add(y); st.push(y); } } }
+    return [...loops.entries()].filter((e) => e[1] >= 2).map((e) => e[0]);
+  }
+  return { detect, writeSTEP, cleanRegions, holeRegions, trimPlan, groupFace, floodSelect, floodFlat, sharpenEdges, straightenBorders, cutBorders, cleanSlivers, splitPatches, releaseEdgeZone, trimFlatBorders, refineEdgeZone, analyzeFillets, recutFillets, makeStrips, snapStrips, rebuildRounds, planarizeFlats, rebuildProfile, smoothBorders, smoothFacets, alignFacets, projectFacets, bumpiness, pickFillets, removeFolds, nearEdges, mergeFlush, demoteBadPlanes, exactResidual, nearFlat, tidyFacets, fusionCheck, regionsOfFaces, demoteRegions, alignment, fitSphere, fitCone, fitConeDir, eigSym3, fitPlane, fitCircle, topology, regionLoops };
 })(Core);
 
 /* ---------- Threads: find a scanned thread and swap it for a plain cylinder Fusion can thread ----------
@@ -10036,7 +10076,7 @@ Sd.Ba(),H.Jc=!1,Module.onRuntimeInitialized?.(),Aa())}());;return Module}export 
   /* ---------------- session log ---------------- */
   // Numbers and text only (no scan geometry): what you did, what each stage took, what came out, what went wrong, and how
   // the page itself behaved (frame times, resizes, long freezes). Save it from the Session log card and send it along.
-  const APP_VERSION = "v98";
+  const APP_VERSION = "v99";
   { const vb = document.getElementById("verBadge"); if (vb) vb.textContent = APP_VERSION; }
   const Log = (() => {
     const MAX = 700, KEY = "m2s-log", ev = [], T0 = performance.now(), started = new Date();
@@ -12216,7 +12256,7 @@ Make a text file called watch_folder.txt inside the MeshToStepWatcher folder wit
             verdict = "valid"; ocNote = " Checked by OpenCascade: valid as written (healing did not improve it, so the app's own file was kept).";
           } else {
             // 1b) give up only the regions the kernel rejected (they go back to triangles), then check again
-            let cur = res, fe2 = wFe, demoted = 0, okRep = false, lastBad = -1;
+            let cur = res, fe2 = wFe, demoted = 0, okRep = false, lastBad = -1, culpritNote = "";
             if (wFe) for (let round = 0; round < 6; round++) {
               st(`OpenCascade rejected some faces; repairing them (round ${round + 1})…`);
               const chk = await healWithOC(cur.chunks.join(""), st, "bad");
@@ -12231,9 +12271,40 @@ Make a text file called watch_folder.txt inside the MeshToStepWatcher folder wit
               cur = await new Promise((ok) => setTimeout(() => ok(writeNow(fe2)), 30));
               if (round === 5) { const last = await healWithOC(cur.chunks.join(""), st, true); okRep = !!last.validBefore; }
             }
+            // 1b2) no single face is named: clean up detached pieces and pinch points, then look for the one or two faces with holes the kernel dislikes (cheap checks, a handful at most), before giving flat faces up wholesale
+            if (!okRep && lastBad === 0 && wFe && !state.fullCross) {
+              try {
+                const test = async (ro, label) => { const w = await new Promise((ok) => setTimeout(() => ok(writeNow({ ...wFe, regionOf: ro })), 30)); const c = await healWithOC(w.chunks.join(""), st, true); Log.add("export", { stage: "culprit-check", what: label, valid: !!c.validBefore, faces: w.faces }); return c.validBefore && w.closed ? w : null; };
+                const dropAll = (ro, set) => { const r2 = Int32Array.from(ro); for (let t = 0; t < r2.length; t++) if (set.has(r2[t])) r2[t] = -1; return r2; };
+                st("OpenCascade rejected the solid without naming a face; cleaning up detached pieces…");
+                const cl = Features.cleanRegions(wMesh, wFe.regionOf);
+                let hit = cl.dropped ? await test(cl.regionOf, "cleanup") : null, ro = cl.regionOf, how = "cleanup";
+                if (!hit) {
+                  const cand = Features.holeRegions(wMesh, ro);
+                  if (cand.length && cand.length <= 60) {
+                    st(`Looking for the face with holes OpenCascade dislikes (${cand.length} to look at)…`);
+                    if (await test(dropAll(ro, new Set(cand)), "all hole faces")) {
+                      let set = cand.slice(), budget = 14, gran = 2;
+                      while (set.length >= 2 && budget > 0) {
+                        const chunk = Math.ceil(set.length / gran); let reduced = false;
+                        for (let i = 0; i < set.length && budget > 0; i += chunk) { const sub = set.slice(i, i + chunk); budget--; if (await test(dropAll(ro, new Set(sub)), "subset " + sub.length)) { set = sub; gran = 2; reduced = true; break; } }
+                        if (!reduced) for (let i = 0; i < set.length && budget > 0; i += chunk) { const comp = set.slice(0, i).concat(set.slice(i + chunk)); if (comp.length && comp.length < set.length) { budget--; if (await test(dropAll(ro, new Set(comp)), "subset " + comp.length)) { set = comp; gran = Math.max(gran - 1, 2); reduced = true; break; } } }
+                        if (!reduced) { if (gran >= set.length) break; gran = Math.min(set.length, gran * 2); }
+                      }
+                      hit = await test(dropAll(ro, new Set(set)), "culprit " + set.length); how = set.length + " face" + (set.length === 1 ? "" : "s") + " with holes";
+                      if (hit) demoted = set.length;
+                    }
+                  }
+                }
+                if (hit) {
+                  cur = hit; fe2 = wFe; okRep = true; Log.add("export", { stage: "culprit-found", how, faces: hit.faces });
+                  culpritNote = ` Checked by OpenCascade: it rejected the solid without naming a face, so ${how === "cleanup" ? "small detached pieces of faces were" : how + " (the cause) went"} turned back into triangles and every other flat face stayed whole. It now passes.`;
+                }
+              } catch (e) { Log.add("error", { where: "culprit-search", msg: (e && e.message) || String(e) }); }
+            }
             if (okRep && cur.closed) {
-              res.chunks = cur.chunks; res.faces = cur.faces; verdict = "repaired";
-              ocNote = ` Checked by OpenCascade: it first rejected ${demoted} fitted face${demoted === 1 ? "" : "s"}, so ${demoted === 1 ? "that one was" : "those were"} turned back into triangles and the file now passes.`;
+              res.chunks = cur.chunks; res.faces = cur.faces; verdict = culpritNote ? "culprit" : "repaired";
+              ocNote = culpritNote || ` Checked by OpenCascade: it first rejected ${demoted} fitted face${demoted === 1 ? "" : "s"}, so ${demoted === 1 ? "that one was" : "those were"} turned back into triangles and the file now passes.`;
             } else if (state.fullCross && lastBad === 0 && cur.closed && !((cur.trimmedIds && cur.trimmedIds.length) || (res.trimmedIds && res.trimmedIds.length))) {
               // the kernel calls the solid invalid but no single face is at fault, and Fusion opens these files: keep the flat-face file and say so
               res.chunks = cur.chunks; res.faces = cur.faces; verdict = "flagged";
