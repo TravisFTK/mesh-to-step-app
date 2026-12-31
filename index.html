@@ -245,7 +245,7 @@ table.cmp td.d-warn { color: var(--warn); font-weight: 500; }
   <header class="brand">
     <h1>Stepper</h1>
     <span class="tag">scan → clean → review → STEP</span>
-    <span class="ver" id="verBadge" title="Version of this copy of the app">v100</span>
+    <span class="ver" id="verBadge" title="Version of this copy of the app">v101</span>
     <button type="button" class="primary" id="runTop" title="Same as Run clean-up in section 2">Run clean-up</button>
     <button type="button" class="primary" id="exportTop" title="Same as the Export button in the export section">Export STEP (.zip)</button>
     <button type="button" class="primary" id="exportStepTop" title="Saves just the .step file (no zip, no cleaned STL)">Export STEP only</button>
@@ -778,6 +778,7 @@ const Core = (() => {
         if (lm > 1e-12 && 2 * ar / lm < hMin) { let k = 0; for (let j = 1; j < 3; j++) if (L[j] < L[k]) k = j; cand.push([L[k], v[(k+1)%3], v[(k+2)%3]]); }   // the shortest edge of a needle
         else if (lm <= 1e-12) { cand.push([0, v[1], v[2]]); }
         for (let k = 0; k < 3; k++) if (L[k] < eMin) cand.push([L[k], v[(k+1)%3], v[(k+2)%3]]);
+        if (opts.fold && opts.fold.has(srcOf[f])) { let k = 0; for (let j = 1; j < 3; j++) if (L[j] < L[k]) k = j; cand.push([L[k], v[(k+1)%3], v[(k+2)%3]]); }   // a folded sliver inside a flat face: its shortest edge goes
       }
       if (!cand.length) break;
       cand.sort((a, b) => a[0] - b[0]);
@@ -8929,7 +8930,23 @@ const Features = ((C) => {
     for (const k of adj.keys()) { if (seen.has(k)) continue; const q = +k.split(":")[0]; loops.set(q, (loops.get(q) || 0) + 1); const st = [k]; seen.add(k); while (st.length) { const x = st.pop(); for (const y of adj.get(x)) if (!seen.has(y)) { seen.add(y); st.push(y); } } }
     return [...loops.entries()].filter((e) => e[1] >= 2).map((e) => e[0]);
   }
-  return { detect, writeSTEP, cleanRegions, holeRegions, trimPlan, groupFace, floodSelect, floodFlat, sharpenEdges, straightenBorders, cutBorders, cleanSlivers, splitPatches, releaseEdgeZone, trimFlatBorders, refineEdgeZone, analyzeFillets, recutFillets, makeStrips, snapStrips, rebuildRounds, planarizeFlats, rebuildProfile, smoothBorders, smoothFacets, alignFacets, projectFacets, bumpiness, pickFillets, removeFolds, nearEdges, mergeFlush, demoteBadPlanes, exactResidual, nearFlat, tidyFacets, fusionCheck, regionsOfFaces, demoteRegions, alignment, fitSphere, fitCone, fitConeDir, eigSym3, fitPlane, fitCircle, topology, regionLoops };
+
+  // triangles inside a flat face that face the other way from the rest of it (folded slivers): a CAD kernel rejects a solid that has them
+  function reversedTris(mesh, regionOf, feats) {
+    const T = mesh.tris, V = mesh.verts, F = regionOf.length, sg = new Int8Array(F), cnt = new Map();
+    for (let t = 0; t < F; t++) {
+      const q = regionOf[t]; if (q < 0 || !feats[q] || feats[q].type !== "plane") continue;
+      const p = feats[q], a = T[t*3]*3, b = T[t*3+1]*3, c = T[t*3+2]*3;
+      const ux = V[b]-V[a], uy = V[b+1]-V[a+1], uz = V[b+2]-V[a+2], wx = V[c]-V[a], wy = V[c+1]-V[a+1], wz = V[c+2]-V[a+2];
+      const d = (uy*wz-uz*wy) * p.n[0] + (uz*wx-ux*wz) * p.n[1] + (ux*wy-uy*wx) * p.n[2];
+      sg[t] = d > 1e-14 ? 1 : d < -1e-14 ? -1 : 0;
+      let r = cnt.get(q); if (!r) cnt.set(q, r = [0, 0]); if (sg[t] > 0) r[0]++; else if (sg[t] < 0) r[1]++;
+    }
+    const out = [];
+    for (let t = 0; t < F; t++) { const r = cnt.get(regionOf[t]); if (!r) continue; if (sg[t] === (r[0] >= r[1] ? -1 : 1)) out.push(t); }
+    return out;
+  }
+  return { detect, writeSTEP, reversedTris, cleanRegions, holeRegions, trimPlan, groupFace, floodSelect, floodFlat, sharpenEdges, straightenBorders, cutBorders, cleanSlivers, splitPatches, releaseEdgeZone, trimFlatBorders, refineEdgeZone, analyzeFillets, recutFillets, makeStrips, snapStrips, rebuildRounds, planarizeFlats, rebuildProfile, smoothBorders, smoothFacets, alignFacets, projectFacets, bumpiness, pickFillets, removeFolds, nearEdges, mergeFlush, demoteBadPlanes, exactResidual, nearFlat, tidyFacets, fusionCheck, regionsOfFaces, demoteRegions, alignment, fitSphere, fitCone, fitConeDir, eigSym3, fitPlane, fitCircle, topology, regionLoops };
 })(Core);
 
 /* ---------- Threads: find a scanned thread and swap it for a plain cylinder Fusion can thread ----------
@@ -10076,7 +10093,7 @@ Sd.Ba(),H.Jc=!1,Module.onRuntimeInitialized?.(),Aa())}());;return Module}export 
   /* ---------------- session log ---------------- */
   // Numbers and text only (no scan geometry): what you did, what each stage took, what came out, what went wrong, and how
   // the page itself behaved (frame times, resizes, long freezes). Save it from the Session log card and send it along.
-  const APP_VERSION = "v100";
+  const APP_VERSION = "v101";
   { const vb = document.getElementById("verBadge"); if (vb) vb.textContent = APP_VERSION; }
   const Log = (() => {
     const MAX = 700, KEY = "m2s-log", ev = [], T0 = performance.now(), started = new Date();
@@ -12225,7 +12242,8 @@ Make a text file called watch_folder.txt inside the MeshToStepWatcher folder wit
       let wMesh = mesh, wFe = fe;
       try {
         // 1) join away zero-area triangles and tiny edges (no point moves), 2) split the needles that are left
-        const cl = Core.collapseTiny(mesh, { regionOf: fe ? fe.regionOf : null });
+        let foldSet = null; try { if (fe && fe.feats) foldSet = new Set(Features.reversedTris(mesh, fe.regionOf, fe.feats)); } catch (e) { foldSet = null; }
+        const cl = Core.collapseTiny(mesh, { regionOf: fe ? fe.regionOf : null, fold: foldSet });
         let m1 = mesh, r1 = fe ? fe.regionOf : null;
         if (cl.collapsed) { m1 = cl.mesh; if (fe) { r1 = new Int32Array(m1.tris.length / 3); for (let t = 0; t < r1.length; t++) r1[t] = fe.regionOf[cl.srcOf[t]]; } Log.add("export", { stage: "collapse", joined: cl.collapsed, skipped: cl.skipped }); }
         const nf0 = Core.fixNeedles(m1);
