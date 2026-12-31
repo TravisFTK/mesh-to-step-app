@@ -244,7 +244,7 @@ table.cmp td.d-warn { color: var(--warn); font-weight: 500; }
   <header class="brand">
     <h1>Mesh to STEP Bench</h1>
     <span class="tag">scan → clean → review → STEP</span>
-    <span class="ver" id="verBadge" title="Version of this copy of the app">v80</span>
+    <span class="ver" id="verBadge" title="Version of this copy of the app">v82</span>
   </header>
   <aside class="rail" tabindex="0" aria-label="Options">
 
@@ -365,6 +365,7 @@ table.cmp td.d-warn { color: var(--warn); font-weight: 500; }
                 <select id="pMinPlane"><option value="0" selected>Off (most reduction)</option><option value="120">Balanced (keeps curved surfaces smoother)</option><option value="400">Maximum (almost no small flat faces)</option></select></label>
               <label title="Curved areas the app could not fit with a cylinder or cone become smooth curved faces you can select in one click, instead of dozens of flat triangles. Each is kept close to the scan, and its border matches its neighbours exactly. Takes a few extra minutes on a big scan. Surfaces are checked for folds, because a folded surface can make Fusion hang while importing."><input type="checkbox" id="pSmooth"> Smooth faces for curved areas (slower; Fusion needs longer to import) · up to <input class="n sm" type="number" id="pSplineCap" value="60" min="10" max="1500" step="10"> faces</label>
               <label title="Curved areas the fit could not turn into cylinders or cones become a few smooth faces, up to 150 per part, each kept close to the scan. Stays out of the way on parts with lots of curved area, so Fusion does not slow down. The box above turns on the unlimited version."><input type="checkbox" id="pSmoothAuto"> Smooth up to 150 curved areas automatically (experimental: helped a knob, hurt two other test parts)</label>
+              <label title="When faces cut through each other, only the triangles around the crossing go back to triangles instead of the whole flat face. Keeps big flat faces, but on some parts the file then fails the OpenCascade check, so look at the export message."><input type="checkbox" id="pKeepBig"> Keep big flat faces when fixing crossings (experimental: more flat faces, but may fail the validity check on some parts)</label>
               <label><input type="checkbox" id="pEdge" checked> Sharpen scanner-rounded edges up to ±<input class="n sm" type="number" id="pEdgeTol" value="0.5" min="0" step="0.1"> <span class="unit" id="edgeUnit">mm</span></label>
               <label><input type="checkbox" id="pRound"> Round diameters to <input class="n sm" type="number" id="pRoundStep" value="0.1" min="0.001" step="0.05"> <span class="unit" id="roundUnit">mm</span></label>
             </div>
@@ -4787,6 +4788,38 @@ const Features = ((C) => {
     const info = C.analyze(mesh);
     const topo = topology(mesh);
     const feats = fr ? fr.feats.slice() : [];
+    // curved areas the recognizer found but could not make exact (their edges are not two clean circles) can still be ONE face on the
+    // fitted cylinder, bounded by the straight edges of the scan: far fewer faces, and the kernel sees a real cylinder
+    let trimmed = 0;
+    if (fr && opts.trimCurved) {
+      const tTol = opts.trimTol || 0.15, byR = new Map();
+      for (let f = 0; f < F; f++) { const r = fr.regionOf[f]; if (r >= 0) (byR.get(r) || byR.set(r, []).get(r)).push(f); }
+      for (const [r, faces] of byR) {
+        const R = feats[r];
+        if (!R || R.exact || R.type !== "cylinder" || !R.a || !R.c || !(R.r > 0) || faces.length < (opts.trimMin || 12)) continue;
+        const a = norm(R.a), e1 = perp(a), e2 = cross(a, e1);
+        const seenV = new Set(); let worst = 0, outward = 0, wt = 0; const angs = [];
+        for (const f of faces) {
+          const A = [], q = [];
+          for (let k = 0; k < 3; k++) {
+            const v = tris[f*3+k], x = [verts[v*3] - R.c[0], verts[v*3+1] - R.c[1], verts[v*3+2] - R.c[2]], h = dot(x, a), rad = [x[0] - h*a[0], x[1] - h*a[1], x[2] - h*a[2]], rl = Math.hypot(...rad);
+            A.push(rad); q.push(x);
+            if (!seenV.has(v)) { seenV.add(v); worst = Math.max(worst, Math.abs(rl - R.r)); angs.push(Math.atan2(dot(rad, e2), dot(rad, e1))); }
+          }
+          const nrm2 = cross([q[1][0]-q[0][0], q[1][1]-q[0][1], q[1][2]-q[0][2]], [q[2][0]-q[0][0], q[2][1]-q[0][1], q[2][2]-q[0][2]]), ar = Math.hypot(...nrm2);
+          const cr = [(A[0][0]+A[1][0]+A[2][0])/3, (A[0][1]+A[1][1]+A[2][1])/3, (A[0][2]+A[1][2]+A[2][2])/3];
+          outward += dot(nrm2, cr); wt += ar;
+        }
+        if (worst > tTol) continue;
+        angs.sort((x, y) => x - y); let gap = angs[0] + 2 * Math.PI - angs[angs.length - 1]; for (let i = 1; i < angs.length; i++) gap = Math.max(gap, angs[i] - angs[i-1]);
+        if (gap < 60 * Math.PI / 180) continue;                    // it wraps all the way round: would need a seam, stays as facets
+        const loops = regionLoops(mesh, topo, fr.regionOf, r, faces);
+        if (!loops || loops.bad !== undefined || loops.length !== 1) continue;
+        if (Math.abs(outward) < 0.2 * wt * R.r) continue;           // flat-ish or mixed: not a clean wall
+        feats[r] = { ...R, type: "spline", surf: "cyl", strip: false, trimmed: true, a, e1, sense: outward >= 0 ? 1 : -1, faces: faces.length };
+        trimmed++;
+      }
+    }
     // effective entity per face: feature id for planes and exact cylinders; -1 = own facet
     const ent = new Int32Array(F);
     for (let f = 0; f < F; f++) {
@@ -5173,7 +5206,7 @@ const Features = ((C) => {
         const surf = id();
         push(`#${surf}=CYLINDRICAL_SURFACE('',#${place(R.c, R.a, R.e1)},${N(R.r)});`);
         const fb = bound(oes, true), fid = id();
-        push(`#${fid}=ADVANCED_FACE('',(#${fb}),#${surf},.T.);`);
+        push(`#${fid}=ADVANCED_FACE('',(#${fb}),#${surf},${R.sense < 0 ? ".F." : ".T."});`);
         faceIds.push(fid);
         return;
       }
@@ -5292,7 +5325,7 @@ const Features = ((C) => {
     push("ENDSEC;");
     push("END-ISO-10303-21;");
     out.push(buf.join("\n") + "\n");
-    return { chunks: out, closed: info.closed, faces: faceIds.length, entities: next - 1 };
+    return { chunks: out, closed: info.closed, faces: faceIds.length, entities: next - 1, trimmed };
   }
 
   /* ---------- Fusion tidy: remove sliver triangles and very short edges in the areas exported as facets ----------
@@ -9522,7 +9555,7 @@ const Threads = ((C, F) => {
   /* ---------------- session log ---------------- */
   // Numbers and text only (no scan geometry): what you did, what each stage took, what came out, what went wrong, and how
   // the page itself behaved (frame times, resizes, long freezes). Save it from the Session log card and send it along.
-  const APP_VERSION = "v80";
+  const APP_VERSION = "v82";
   { const vb = document.getElementById("verBadge"); if (vb) vb.textContent = APP_VERSION; }
   const Log = (() => {
     const MAX = 700, KEY = "m2s-log", ev = [], T0 = performance.now(), started = new Date();
@@ -9610,17 +9643,39 @@ self.onmessage = (e) => {
   function runAll(job, post) {
     // Snapping points onto fitted faces can push thin walls through each other, and a CAD kernel then rejects the solid.
   // Every fitted face that is crossed by another triangle goes back to loose triangles, and its points go back to where the scan had them.
-  function uncross(pre, post, regionOf, feats, stats) {
+  function uncross(pre, post, regionOf, feats, stats, noPartial) {
     if (!pre || !post || pre.tris.length !== post.tris.length) return null;
     for (let i = 0; i < pre.tris.length; i++) if (pre.tris[i] !== post.tris[i]) return null;   // only when nothing but the points moved
     const T = post.tris, F = T.length / 3, V = new post.verts.constructor(post.verts), ro = Int32Array.from(regionOf);
     let cur = Core.selfIntersections({ verts: V, tris: T }, { maxPairs: 4000, ms: 20000 });
     const before = cur.pairs; if (!before) return null;
-    let demoted = 0, reverted = 0;
+    let demoted = 0, reverted = 0, partial = 0; const tries = new Map();
     for (let pass = 0; pass < 12 && cur.pairs > 0; pass++) {
       const bad = new Set(), loose = new Set();
-      for (const [f, g] of cur.list) for (const t of [f, g]) { if (ro[t] >= 0) bad.add(ro[t]); else loose.add(t); }
-      if (bad.size) { for (let t = 0; t < F; t++) if (bad.has(ro[t])) ro[t] = -1; demoted += bad.size; }
+      // two fitted faces crossing: only the smaller one goes back to triangles; the big flat face stays and the crossing is re-checked
+      const size = new Map(); for (let t = 0; t < F; t++) if (ro[t] >= 0) size.set(ro[t], (size.get(ro[t]) || 0) + 1);
+      for (const [f, g] of cur.list) {
+        const rf = ro[f], rg = ro[g];
+        if (rf >= 0 && rg >= 0 && rf !== rg) bad.add(size.get(rf) <= size.get(rg) ? rf : rg);
+        else for (const t of [f, g]) { if (ro[t] >= 0) bad.add(ro[t]); else loose.add(t); }
+      }
+      // a big face crossed in one spot loses only the triangles around that spot (it keeps its plane, with a hole); a few tries, then it all goes
+      if (bad.size) {
+        const hot = new Map();   // region -> set of vertices at its crossings
+        for (const [f, g] of cur.list) for (const t of [f, g]) { const q = ro[t]; if (q >= 0 && bad.has(q)) { if (!hot.has(q)) hot.set(q, new Set()); for (let k = 0; k < 3; k++) hot.get(q).add(T[t*3+k]); } }
+        let v2t = null;
+        for (const q of [...bad]) {
+          if (noPartial || size.get(q) < 40 || (tries.get(q) || 0) >= 3) continue;
+          tries.set(q, (tries.get(q) || 0) + 1);
+          if (!v2t) { v2t = new Map(); for (let t = 0; t < F; t++) for (let k = 0; k < 3; k++) { const v = T[t*3+k]; if (!v2t.has(v)) v2t.set(v, []); v2t.get(v).push(t); } }
+          let ring = hot.get(q); const drop = new Set();
+          for (const [f, g] of cur.list) for (const t of [f, g]) if (ro[t] === q) drop.add(t);   // the crossing triangles themselves
+          for (let r = 0; r < tries.get(q); r++) { const nxt = new Set(); for (const v of ring) for (const t of v2t.get(v)) if (ro[t] === q && !drop.has(t)) { drop.add(t); for (let k = 0; k < 3; k++) nxt.add(T[t*3+k]); } ring = nxt; }
+          for (const t of drop) ro[t] = -1;
+          partial++; bad.delete(q);
+        }
+      }
+      if (bad.size) { if (globalThis.__uc) globalThis.__uc(['FULL'].concat([...bad].map((q) => size.get(q)))); for (let t = 0; t < F; t++) if (bad.has(ro[t])) ro[t] = -1; demoted += bad.size; }
       const keep = new Uint8Array(V.length / 3);
       for (let t = 0; t < F; t++) if (ro[t] >= 0) for (let k = 0; k < 3; k++) keep[T[t*3+k]] = 1;
       const redo = new Set();
@@ -9634,15 +9689,28 @@ self.onmessage = (e) => {
         // nothing left to give back at the crossing itself: also give up the fitted faces whose corners sit in it
         const near = new Set(); for (let t = 0; t < F; t++) if (ro[t] >= 0) for (let k = 0; k < 3; k++) if (redo.has(T[t*3+k])) { near.add(ro[t]); break; }
         if (!near.size) break;
-        for (let t = 0; t < F; t++) if (near.has(ro[t])) ro[t] = -1;
-        demoted += near.size;
+        if (globalThis.__uc) globalThis.__uc(['NEAR'].concat([...near].map((q) => size.get(q))));
+        // big faces lose only the triangles around the crossing (wider each try); small ones go whole
+        const v2tN = new Map(); for (let t = 0; t < F; t++) for (let k = 0; k < 3; k++) { const v = T[t*3+k]; if (!v2tN.has(v)) v2tN.set(v, []); v2tN.get(v).push(t); }
+        const sz = new Map(); for (let t = 0; t < F; t++) if (ro[t] >= 0) sz.set(ro[t], (sz.get(ro[t]) || 0) + 1);
+        const whole = new Set();
+        for (const q of near) {
+          if (noPartial || sz.get(q) < 40 || (tries.get(q) || 0) >= 3) { whole.add(q); continue; }
+          tries.set(q, (tries.get(q) || 0) + 1);
+          let ring = new Set(redo); const drop = new Set();
+          for (let r = 0; r < tries.get(q); r++) { const nxt = new Set(); for (const v of ring) for (const t of v2tN.get(v) || []) if (ro[t] === q && !drop.has(t)) { drop.add(t); for (let k = 0; k < 3; k++) nxt.add(T[t*3+k]); } ring = nxt; }
+          for (const t of drop) ro[t] = -1;
+          partial++;
+        }
+        for (let t = 0; t < F; t++) if (whole.has(ro[t])) ro[t] = -1;
+        demoted += whole.size;
         const keep2 = new Uint8Array(V.length / 3); for (let t = 0; t < F; t++) if (ro[t] >= 0) for (let k = 0; k < 3; k++) keep2[T[t*3+k]] = 1;
         for (const v of redo) if (!keep2[v] && (V[v*3] !== pre.verts[v*3] || V[v*3+1] !== pre.verts[v*3+1] || V[v*3+2] !== pre.verts[v*3+2])) { V[v*3] = pre.verts[v*3]; V[v*3+1] = pre.verts[v*3+1]; V[v*3+2] = pre.verts[v*3+2]; reverted++; }
       }
       cur = Core.selfIntersections({ verts: V, tris: T }, { maxPairs: 4000, ms: 20000 });
     }
     // every point of a given-up face that no kept face needs goes back too (the crossing may sit next to it)
-    return { mesh: { verts: V, tris: T }, regionOf: ro, before, after: cur.pairs, demoted, reverted };
+    return { mesh: { verts: V, tris: T }, regionOf: ro, before, after: cur.pairs, demoted, reverted, partial };
   }
   function restat(stats, regionOf, feats, mesh) {
     const used = new Set(); let facets = 0;
@@ -9677,7 +9745,7 @@ self.onmessage = (e) => {
       mesh = fr.mesh; regionOf = fr.regionOf; feats = fr.feats;
       features = { regionOf: fr.regionOf, feats: fr.feats, stats: fr.stats };
       try {
-        const uc = uncross(mesh0, fr.mesh, fr.regionOf, fr.feats, fr.stats);
+        const uc = uncross(mesh0, fr.mesh, fr.regionOf, fr.feats, fr.stats, !fj.keepBig);
         if (uc) {
           mesh = uc.mesh; regionOf = uc.regionOf; features.regionOf = regionOf; features.stats = restat(fr.stats, regionOf, feats, mesh); fr.stats = features.stats;
           r.report.push({ op: "uncross", before: fr.stats.stepFaces, after: fr.stats.stepFaces, ok: uc.after === 0 ? true : null, note: `${uc.before} places where surfaces cut through each other (a CAD kernel rejects that): gave ${uc.demoted} fitted face${uc.demoted === 1 ? "" : "s"} back to triangles and put ${uc.reverted} points back where the scan had them. ` + (uc.after ? `${uc.after} crossings are still left.` : "No crossings are left.") });
@@ -10810,6 +10878,7 @@ self.onmessage = (e) => {
       minFaces: $("pMinPlane") ? +$("pMinPlane").value || 0 : 0,
       smoothFaces: $("pSmooth") ? $("pSmooth").checked : false,
       smoothAuto: $("pSmoothAuto") ? $("pSmoothAuto").checked : false,
+      keepBig: $("pKeepBig") ? $("pKeepBig").checked : false,
       splineCap: $("pSplineCap") ? +$("pSplineCap").value : 60,
       unfold: $("pUnfold") ? $("pUnfold").checked : true,
       rebuildStrips: $("pRebuild") ? $("pRebuild").checked : false,
@@ -11577,9 +11646,9 @@ Make a text file called watch_folder.txt inside the MeshToStepWatcher folder wit
         wMesh = m1; if (fe) wFe = { ...fe, regionOf: r1 };
         if (nf0.fixed) { wMesh = nf0.mesh; if (fe) { const ro = new Int32Array(wMesh.tris.length / 3); for (let t = 0; t < ro.length; t++) ro[t] = r1[nf0.srcOf[t]]; wFe = { ...fe, regionOf: ro }; } Log.add("export", { stage: "needles", fixed: nf0.fixed, skipped: nf0.skipped }); }
       } catch (e) { Log.add("error", { where: "needles", msg: (e && e.message) || String(e) }); wMesh = mesh; wFe = fe; }
-      const writeNow = (feat) => (feat ? Features.writeSTEP(wMesh, feat, { name, units: unit() }) : Core.writeSTEP(wMesh, { name, units: unit() }));
+      const writeNow = (feat) => (feat ? Features.writeSTEP(wMesh, feat, { name, units: unit(), trimCurved: !!($("incOC") && $("incOC").checked) }) : Core.writeSTEP(wMesh, { name, units: unit() }));
       const res = await new Promise((ok) => setTimeout(() => ok(writeNow(wFe)), 30));
-      Log.add("export", { stage: "written", faces: res.faces, closed: res.closed, resultClosed: state.result ? state.result.info.closed : null, ms: Math.round(performance.now() - expT0) });
+      Log.add("export", { stage: "written", trimmed: res.trimmed || 0, faces: res.faces, closed: res.closed, resultClosed: state.result ? state.result.info.closed : null, ms: Math.round(performance.now() - expT0) });
       // never hand over an open shell without saying so: a second click on "Export anyway" saves it as it is
       if (!(res.closed && (!state.result || state.result.info.closed)) && state.exportOkFor !== (state.result || state.original)) {
         state.exportOkFor = state.result || state.original; btn.textContent = "Export anyway"; warned = true; Log.add("export", { stage: "blocked: not a closed solid" });
