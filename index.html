@@ -245,7 +245,7 @@ table.cmp td.d-warn { color: var(--warn); font-weight: 500; }
   <header class="brand">
     <h1>Stepper</h1>
     <span class="tag">scan → clean → review → STEP</span>
-    <span class="ver" id="verBadge" title="Version of this copy of the app">v104</span>
+    <span class="ver" id="verBadge" title="Version of this copy of the app">v105</span>
     <button type="button" class="primary" id="runTop" title="Same as Run clean-up in section 2">Run clean-up</button>
     <button type="button" class="primary" id="exportTop" title="Same as the Export button in the export section">Export STEP (.zip)</button>
     <button type="button" class="primary" id="exportStepTop" title="Saves just the .step file (no zip, no cleaned STL)">Export STEP only</button>
@@ -398,12 +398,20 @@ table.cmp td.d-warn { color: var(--warn); font-weight: 500; }
     <section class="card" aria-labelledby="h-cur" id="curCard" style="border:2px solid #d98324">
       <h2 id="h-cur">Test · Clean curved faces</h2>
       <p class="hint">New method. Works from the original scan, not from the clean-up above: measures the surfaces, builds true flats, cylinders, cones and smooth faces with any outline, then has the CAD engine check the solid and redo what it rejects. Allow a few minutes on a complex part.</p>
-      <label class="params" for="curTol" title="How close the new faces must stay to the scan. Keep it small (about 0.003 in / 0.08 mm). A loose value such as 0.02 in makes the tool fit far-off surfaces, take many retries (15 min on the solder gun) and can wreck the part.">Fit within ±<input class="n" type="number" id="curTol" value="0.1" min="0.0001" step="any"><span class="unit" id="curUnit">mm</span></label>
+      <label class="params" for="curTol">Fit within ±<input class="n" type="number" id="curTol" value="0.1" min="0.0001" step="any"><span class="unit" id="curUnit">mm</span></label>
       <p class="hint">Clean STL: about 0.003 in (0.08 mm). Raw scan: about 0.006 in (0.15 mm). Set it a bit above your scan's noise.</p>
+      <label class="params"><input type="checkbox" id="curSkip"> Skip the normal clean-up when a file loads (this method doesn't use it; big parts open much faster)</label>
+      <label class="params"><input type="checkbox" id="curMerge" checked> Merge connected faces (joins neighbours that flow into each other into one face; builds take about a third to two thirds longer)</label>
       <div class="row"><button class="primary grow" id="curRun" type="button">Build curved faces</button><button id="curStop" type="button" hidden>Stop</button></div>
       <p class="status" id="curStatus" role="status" aria-live="polite"></p>
       <ul class="report" id="curReport"></ul>
       <button class="primary" id="curSave" type="button" hidden>Save curved STEP</button>
+      <h3 style="margin:14px 0 4px;font-size:1em">Stress test for CAD</h3>
+      <p class="hint">Opens the STEP file fresh, then makes 9 cuts, drills 9 holes and extrudes up to 4 flat faces, each on a new copy, and checks every result. Uses the OpenCASCADE engine. Fusion has its own engine, so this is a strong hint, not a guarantee.</p>
+      <div class="row"><button class="grow" id="holdRun" type="button" disabled>Test this part</button><button class="grow" id="holdPick" type="button">Test a STEP file…</button><button id="holdStop" type="button" hidden>Stop</button></div>
+      <input type="file" id="holdFile" accept=".step,.stp" multiple hidden>
+      <p class="status" id="holdStatus" role="status" aria-live="polite"></p>
+      <ul class="report" id="holdReport"></ul>
     </section>
 
     <section class="card" aria-labelledby="h-exp">
@@ -9652,7 +9660,7 @@ const Threads = ((C, F) => {
 // CurveFaces: recognise whole curved faces with ANY outline (fillets, partial bores, blends), not only full holes/rods.
 const CurveFaces=(()=>{
 const dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2],sub=(a,b)=>[a[0]-b[0],a[1]-b[1],a[2]-b[2]],add=(a,b,s=1)=>[a[0]+b[0]*s,a[1]+b[1]*s,a[2]+b[2]*s];
-const cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]],len=a=>Math.hypot(a[0],a[1],a[2]),norm=a=>{const l=len(a)||1e-300;return[a[0]/l,a[1]/l,a[2]/l]};
+const cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]],len=a=>Math.sqrt(a[0]*a[0]+a[1]*a[1]+a[2]*a[2]),norm=a=>{const l=len(a)||1e-300;return[a[0]/l,a[1]/l,a[2]/l]};
 const perp=a=>norm(cross(a,Math.abs(a[0])<.7?[1,0,0]:[0,1,0]));
 function solve(A,b){const n=b.length,M=A.map((r,i)=>[...r,b[i]]);for(let c=0;c<n;c++){let p=c;for(let i=c+1;i<n;i++)if(Math.abs(M[i][c])>Math.abs(M[p][c]))p=i;if(Math.abs(M[p][c])<1e-14)return null;[M[c],M[p]]=[M[p],M[c]];for(let i=c+1;i<n;i++){const f=M[i][c]/M[c][c];for(let j=c;j<=n;j++)M[i][j]-=f*M[c][j]}}const x=Array(n);for(let i=n-1;i>=0;i--){let s=M[i][n];for(let j=i+1;j<n;j++)s-=M[i][j]*x[j];x[i]=s/M[i][i]}return x}
 function eig(m){let a=m.map(r=>r.slice()),V=[[1,0,0],[0,1,0],[0,0,1]];for(let s=0;s<40;s++){let off=0;for(const[p,q]of[[0,1],[0,2],[1,2]]){off+=a[p][q]**2;if(Math.abs(a[p][q])<1e-300)continue;const th=(a[q][q]-a[p][p])/(2*a[p][q]),t=Math.sign(th||1)/(Math.abs(th)+Math.sqrt(th*th+1)),c=1/Math.sqrt(t*t+1),z=t*c;for(let k=0;k<3;k++){const x=a[k][p],y=a[k][q];a[k][p]=c*x-z*y;a[k][q]=z*x+c*y}for(let k=0;k<3;k++){const x=a[p][k],y=a[q][k];a[p][k]=c*x-z*y;a[q][k]=z*x+c*y}for(let k=0;k<3;k++){const x=V[k][p],y=V[k][q];V[k][p]=c*x-z*y;V[k][q]=z*x+c*y}}if(off<1e-26)break}
@@ -9663,9 +9671,20 @@ const pB=(x,g)=>{const a=[1];for(let i=1;i<=g;i++)a.push(a[i-1]*x);return a};
 function pEv(S,p){const v=sub(p,S.o),u=dot(v,S.e1)/S.L,w=dot(v,S.e2)/S.L,U=pB(u,S.g),W=pB(w,S.g);let f=0,fu=0,fw=0,k=0;for(let i=0;i<=S.g;i++)for(let j=0;i+j<=S.g;j++){const c=S.C[k++];f+=c*U[i]*W[j];if(i)fu+=c*i*U[i-1]*W[j];if(j)fw+=c*j*U[i]*W[j-1]}return{h:dot(v,S.n)-f,fu:fu/S.L,fw:fw/S.L}}
 function fitPoly(P,wt,n,g){let c=[0,0,0];for(const p of P)c=add(c,p,1/P.length);const e1=perp(n),e2=cross(n,e1);let L=0;for(const p of P){const v=sub(p,c);L=Math.max(L,Math.abs(dot(v,e1)),Math.abs(dot(v,e2)))}const m=(g+1)*(g+2)/2,A=Array.from({length:m},()=>Array(m).fill(0)),b=Array(m).fill(0);const ex=[];for(let i=0;i<=g;i++)for(let j=0;i+j<=g;j++)ex.push(i+j);
  P.forEach((p,q)=>{const v=sub(p,c),U=pB(dot(v,e1)/L,g),W=pB(dot(v,e2)/L,g),z=dot(v,n),r=[];for(let i=0;i<=g;i++)for(let j=0;i+j<=g;j++)r.push(U[i]*W[j]);for(let i=0;i<m;i++){b[i]+=wt[q]*r[i]*z;for(let j=0;j<m;j++)A[i][j]+=wt[q]*r[i]*r[j]}});for(let i=0;i<m;i++)A[i][i]+=ex[i]>1?P.length*1e-6*ex[i]*ex[i]:1e-10;const C=solve(A,b);return C?{t:'poly',o:c,e1,e2,n,L,g,C,sg:1}:null}
-function dist(S,p){if(S.t==='plane')return dot(S.n,p)-S.d;if(S.t==='poly'){const e=pEv(S,p);return e.h/Math.sqrt(1+e.fu*e.fu+e.fw*e.fw)}const v=sub(p,S.c);if(S.t==='sph')return len(v)-S.r;const h=dot(v,S.a),q=Math.sqrt(Math.max(0,dot(v,v)-h*h));
- if(S.t==='cyl')return q-S.r;if(S.t==='cone')return(q-S.r-h*S.k)/Math.sqrt(1+S.k*S.k);return Math.hypot(q-S.R,h)-S.r}
-function nrm(S,p){if(S.t==='plane')return S.n;if(S.t==='poly'){const e=pEv(S,p);return norm(add(add(S.n,S.e1,-e.fu),S.e2,-e.fw))}const v=sub(p,S.c);if(S.t==='sph')return norm(v);const h=dot(v,S.a),u=norm(add(v,S.a,-h));if(S.t==='cyl')return u;if(S.t==='cone')return norm(add(u,S.a,-S.k));
+// smooth surface measured outwards from an axis: radius = f(t,w), t=tan(half angle), w along the axis (an exact rational Bezier surface)
+function wEv(S,p){const v=sub(p,S.c),x=dot(v,S.e1),y=dot(v,S.e2),h=dot(v,S.a),q=Math.sqrt(x*x+y*y)||1e-9,tt=y/Math.max(1e-3*q,q+x),u=tt/S.T,w=h/S.H,U=pB(u,S.g),W=pB(w,S.g);let f=0,fu=0,fw=0,k=0;for(let i=0;i<=S.g;i++)for(let j=0;i+j<=S.g;j++){const c=S.C[k++];f+=c*U[i]*W[j];if(i)fu+=c*i*U[i-1]*W[j];if(j)fw+=c*j*U[i]*W[j-1]}return{h:q-f,q,x:x/q,y:y/q,ft:fu/S.T*(1+tt*tt)/2/q,fh:fw/S.H}}
+function fitWrap(P,wt,N,a,g){const e=perp(a),f=cross(a,e);// the axis passes nearest to all the normals
+ let A=[[0,0],[0,0]],b=[0,0];for(const[c,n,w0]of N){let nx=dot(n,e),ny=dot(n,f);const l=Math.sqrt(nx*nx+ny*ny);if(l<.2)continue;nx/=l;ny/=l;const px=dot(c,e),py=dot(c,f),w=w0*l,m=[[1-nx*nx,-nx*ny],[-nx*ny,1-ny*ny]];for(let i=0;i<2;i++){b[i]+=w*(m[i][0]*px+m[i][1]*py);for(let j=0;j<2;j++)A[i][j]+=w*m[i][j]}}
+ const D=A[0][0]*A[1][1]-A[0][1]*A[1][0];if(!(D>1e-6*(A[0][0]+A[1][1])**2))return null;const cx=(b[0]*A[1][1]-b[1]*A[0][1])/D,cy=(A[0][0]*b[1]-A[1][0]*b[0])/D;let hm=0;for(const p of P)hm+=dot(p,a)/P.length;const c=add(add(add([0,0,0],e,cx),f,cy),a,hm);
+ let sg=0,mx=0,my=0;for(const[p,n,w]of N){const v=sub(p,c),x=dot(v,e),y=dot(v,f),l=Math.sqrt(x*x+y*y)||1e-9;mx+=x/l*w;my+=y/l*w;sg+=w*(dot(n,e)*x+dot(n,f)*y)/l}sg=sg<0?-1:1;const m0=Math.atan2(my,mx),an=P.map(p=>{const v=sub(p,c);let t=Math.atan2(dot(v,f),dot(v,e))-m0;return t-2*Math.PI*Math.round(t/2/Math.PI)});let lo=9,hi=-9;for(const t of an){lo=Math.min(lo,t);hi=Math.max(hi,t)}if(hi-lo>3.5)return null;
+ const mid=m0+(lo+hi)/2,e1=norm(add(e.map(x=>x*Math.cos(mid)),f,Math.sin(mid))),e2=cross(a,e1),TT=Math.tan((hi-lo)/4)||1e-6;let H=1e-6,rmin=1e9,rmax=0;const q=P.map(p=>{const v=sub(p,c),x=dot(v,e1),y=dot(v,e2),h=dot(v,a),r=Math.sqrt(x*x+y*y);H=Math.max(H,Math.abs(h));rmin=Math.min(rmin,r);rmax=Math.max(rmax,r);return[y/Math.max(1e-3*r,r+x)/TT,h,r]});if(rmin<.12*rmax||rmax>400)return null;
+ const m=(g+1)*(g+2)/2,B=Array.from({length:m},()=>new Float64Array(m)),z=Array(m).fill(0),ex=[];for(let i=0;i<=g;i++)for(let j=0;i+j<=g;j++)ex.push(i+j);
+ q.forEach(([u,h,r],i0)=>{const U=pB(u,g),W=pB(h/H,g),R=[];for(let i=0;i<=g;i++)for(let j=0;i+j<=g;j++)R.push(U[i]*W[j]);for(let i=0;i<m;i++){z[i]+=wt[i0]*R[i]*r;for(let j=0;j<m;j++)B[i][j]+=wt[i0]*R[i]*R[j]}});for(let i=0;i<m;i++)B[i][i]+=ex[i]>1?P.length*1e-6*ex[i]*ex[i]:1e-10;const C=solve(B.map(r=>[...r]),z);if(!C)return null;
+ const S={t:'wrap',a,c,e1,e2,T:TT,H,g,C,sg};// it must stay clear of its own axis all over the piece that gets written
+ for(let i=-4;i<=4;i++)for(let j=-4;j<=4;j++){const U=pB(i/4*1.12,g),W=pB(j/4*1.12,g);let r=0,k=0;for(let x=0;x<=g;x++)for(let y=0;x+y<=g;y++)r+=C[k++]*U[x]*W[y];if(r<.06*rmax||r>4*rmax)return null}return S}
+function dist(S,p){if(S.t==='bsp')return SplineSurf.dn(S,p)[0];if(S.t==='plane')return dot(S.n,p)-S.d;if(S.t==='wrap'){const e=wEv(S,p);return e.h/Math.sqrt(1+e.ft*e.ft+e.fh*e.fh)}if(S.t==='poly'){const e=pEv(S,p);return e.h/Math.sqrt(1+e.fu*e.fu+e.fw*e.fw)}const v=sub(p,S.c);if(S.t==='sph')return len(v)-S.r;const h=dot(v,S.a),q=Math.sqrt(Math.max(0,dot(v,v)-h*h));
+ if(S.t==='cyl')return q-S.r;if(S.t==='cone')return(q-S.r-h*S.k)/Math.sqrt(1+S.k*S.k);return Math.sqrt((q-S.R)**2+h*h)-S.r}
+function nrm(S,p){if(S.t==='bsp')return SplineSurf.dn(S,p)[1];if(S.t==='plane')return S.n;if(S.t==='wrap'){const e=wEv(S,p),l=1/Math.sqrt(1+e.ft*e.ft+e.fh*e.fh),x=(e.x+e.ft*e.y)*l,y=(e.y-e.ft*e.x)*l,z=-e.fh*l;return[0,1,2].map(i=>S.e1[i]*x+S.e2[i]*y+S.a[i]*z)}if(S.t==='poly'){const e=pEv(S,p);return norm(add(add(S.n,S.e1,-e.fu),S.e2,-e.fw))}const v=sub(p,S.c);if(S.t==='sph')return norm(v);const h=dot(v,S.a),u=norm(add(v,S.a,-h));if(S.t==='cyl')return u;if(S.t==='cone')return norm(add(u,S.a,-S.k));
  const q=add(v,S.a,-h),l=len(q);return norm(add(add(v,u,-S.R),S.a,0))}
 const project=(S,p)=>add(p,nrm(S,p),-dist(S,p));
 function fitPlane(P){let c=[0,0,0];for(const p of P)c=add(c,p);c=c.map(x=>x/P.length);const m=[[0,0,0],[0,0,0],[0,0,0]];for(const p of P){const v=sub(p,c);for(let i=0;i<3;i++)for(let j=0;j<3;j++)m[i][j]+=v[i]*v[j]}const n=eig(m).v[0];return{t:'plane',n,d:dot(n,c)}}
@@ -9674,10 +9693,16 @@ const pack={cyl:S=>{const e=perp(S.a),f=cross(S.a,e);return{n:5,mk:x=>({t:'cyl',
  tor:S=>{const e=perp(S.a),f=cross(S.a,e);return{n:7,mk:x=>({t:'tor',a:norm(add(add(S.a,e,x[0]),f,x[1])),c:add(add(add(S.c,e,x[2]),f,x[3]),S.a,x[4]),R:S.R+x[5],r:S.r+x[6]})}},
  sph:S=>({n:4,mk:x=>({t:'sph',c:[S.c[0]+x[0],S.c[1]+x[1],S.c[2]+x[2]],r:S.r+x[3]})})};
 function sample(P,n){if(P.length<=n)return P;const o=[];for(let i=0;i<n;i++)o.push(P[Math.floor(i*P.length/n)]);return o}
-function lm(S,P0,it=12,extra){const P=sample(P0,240);const E=T=>{const r=P.map(p=>dist(T,p));if(extra)r.push(...extra(T));return r};const sse=r=>r.reduce((s,x)=>s+x*x,0);let r=E(S),e=sse(r),lam=1e-4;
- for(let q=0;q<it;q++){const K=pack[S.t](S),n=K.n,J=[];for(let j=0;j<n;j++){const x=Array(n).fill(0),h=1e-5;x[j]=h;const rj=E(K.mk(x));J.push(rj.map((v,i)=>(v-r[i])/h))}
-  const A=J.map((a,i)=>J.map((b,j)=>{let s=0;for(let k=0;k<a.length;k++)s+=a[k]*b[k];return s})),g=J.map(a=>{let s=0;for(let k=0;k<a.length;k++)s-=a[k]*r[k];return s});let ok=false;
-  for(let t=0;t<6;t++){const x=solve(A.map((row,i)=>row.map((v,j)=>i===j?v*(1+lam)+1e-12:v)),g);if(x&&x.every(isFinite)){const T=K.mk(x),r2=E(T),e2=sse(r2);if(e2<e&&T.r>0&&(T.R===undefined||T.R>0)){const d=e-e2;S=T;r=r2;e=e2;lam=Math.max(lam/8,1e-9);ok=d>1e-10*e+1e-14;break}}lam*=8}
+function lm(S,P0,it=12,extra){const P=sample(P0,240),m=P.length,X=new Float64Array(m*3);for(let i=0;i<m;i++){X[i*3]=P[i][0];X[i*3+1]=P[i][1];X[i*3+2]=P[i][2]}
+ const nx=extra?extra(S).length:0,M=m+nx;
+ const fill=(T,o)=>{const cx=T.c[0],cy=T.c[1],cz=T.c[2],r=T.r;let e=0;if(T.t==='sph'){for(let i=0,k=0;i<m;i++,k+=3){const x=X[k]-cx,y=X[k+1]-cy,z=X[k+2]-cz,d=Math.sqrt(x*x+y*y+z*z)-r;o[i]=d;e+=d*d}}
+  else if(T.t==='tor'){for(let i=0;i<m;i++){const d=dist(T,P[i]);o[i]=d;e+=d*d}}
+  else{const ax=T.a[0],ay=T.a[1],az=T.a[2],kk=T.t==='cone'?T.k:0,w=1/Math.sqrt(1+kk*kk);for(let i=0,k=0;i<m;i++,k+=3){const x=X[k]-cx,y=X[k+1]-cy,z=X[k+2]-cz,h=x*ax+y*ay+z*az,q=x*x+y*y+z*z-h*h,d=((q>0?Math.sqrt(q):0)-r-h*kk)*w;o[i]=d;e+=d*d}}
+  if(nx){const v=extra(T);for(let i=0;i<nx;i++){o[m+i]=v[i];e+=v[i]*v[i]}}return e};
+ let r=new Float64Array(M),r2=new Float64Array(M),e=fill(S,r),lam=1e-4;const J=[];
+ for(let q=0;q<it;q++){const K=pack[S.t](S),n=K.n,h=1e-5;for(let j=0;j<n;j++){const x=Array(n).fill(0);x[j]=h;const c=J[j]||(J[j]=new Float64Array(M));fill(K.mk(x),c);for(let i=0;i<M;i++)c[i]=(c[i]-r[i])/h}
+  const A=[],g=[];for(let i=0;i<n;i++){A.push(Array(n));const a=J[i];let s=0;for(let k=0;k<M;k++)s-=a[k]*r[k];g.push(s);for(let j=0;j<=i;j++){const b=J[j];let z=0;for(let k=0;k<M;k++)z+=a[k]*b[k];A[i][j]=z;A[j][i]=z}}let ok=false;
+  for(let t=0;t<6;t++){const x=solve(A.map((row,i)=>row.map((v,j)=>i===j?v*(1+lam)+1e-12:v)),g);if(x&&x.every(isFinite)){const T=K.mk(x),e2=fill(T,r2);if(e2<e&&T.r>0&&(T.R===undefined||T.R>0)){const d=e-e2;S=T;const w=r;r=r2;r2=w;e=e2;lam=Math.max(lam/8,1e-9);ok=d>1e-10*e+1e-14;break}}lam*=8}
   if(!ok)break}
  return S}
 function kasa(P,a){const e=perp(a),f=cross(a,e),n=P.length;let mx=0,my=0;const q=P.map(p=>[dot(p,e),dot(p,f)]);for(const p of q){mx+=p[0]/n;my+=p[1]/n}let A=[[0,0,0],[0,0,0],[0,0,0]],b=[0,0,0];for(const p of q){const x=p[0]-mx,y=p[1]-my,z=x*x+y*y,v=[x,y,1];for(let i=0;i<3;i++){b[i]-=v[i]*z;for(let j=0;j<3;j++)A[i][j]+=v[i]*v[j]}}const s=solve(A,b);if(!s)return null;const cx=-s[0]/2,cy=-s[1]/2,r2=cx*cx+cy*cy-s[2];if(!(r2>0))return null;let h=0;for(const p of P)h+=dot(p,a)/n;return{t:'cyl',a,c:add(add(add([0,0,0],e,cx+mx),f,cy+my),a,h),r:Math.sqrt(r2)}}
@@ -9691,7 +9716,7 @@ function segment(m,o){const G=topo(m),{F,adj,n,ar,P}=G,T=m.tris,tol=o.tol,reg=ne
  // a thin triangle's normal is unreliable: allow for how far a tol/3 bump on its shortest height tilts it
  const slack=new Float64Array(F);for(let f=0;f<F;f++){let L=0;for(let k=0;k<3;k++)L=Math.max(L,len(sub(vp[T[f*3+k]],vp[T[f*3+(k+1)%3]])));slack[f]=Math.min(1.2,Math.atan2(tol*.5,2*ar[f]/L+1e-12))}
  const pts=fs=>{const s=new Set();for(const f of fs){s.add(T[f*3]);s.add(T[f*3+1]);s.add(T[f*3+2])}return[...s].map(v=>vp[v])};
- const okF=(X,sg,f,tl,ang)=>{for(let k=0;k<3;k++)if(Math.abs(dist(X,vp[T[f*3+k]]))>tl)return false;const c=ctr(f);if(X.t!=='plane'&&Math.abs(dist(X,c))>Math.max(3*tl,.06*X.r))return false;return dot(nrm(X,c),n[f])*sg>Math.cos(Math.min(1.3,ang+slack[f]))};
+ const cosS=new Float64Array(F);const okF=(X,sg,f,tl,ang)=>{for(let k=0;k<3;k++)if(Math.abs(dist(X,vp[T[f*3+k]]))>tl)return false;const c=ctr(f);if(X.t!=='plane'&&Math.abs(dist(X,c))>2*tol)return false;return dot(nrm(X,c),n[f])*sg>Math.cos(Math.min(1.3,ang+slack[f]))};
  function grow(X,sg,seed,tl,ang){const st=seed.filter(f=>reg[f]<0&&okF(X,sg,f,tl,ang)),mk=new Set(st);while(st.length){const f=st.pop();for(let k=0;k<3;k++){const g=adj[f*3+k];if(g<0||mk.has(g)||reg[g]>=0||!okF(X,sg,g,tl,ang))continue;mk.add(g);st.push(g)}}return[...mk]}
  const area=fs=>{let s=0;for(const f of fs)s+=ar[f];return s};
  const sgn=(X,fs)=>{let s=0;for(const f of fs)s+=ar[f]*dot(nrm(X,ctr(f)),n[f]);return s>=0?1:-1};
@@ -9709,7 +9734,7 @@ function segment(m,o){const G=topo(m),{F,adj,n,ar,P}=G,T=m.tris,tol=o.tol,reg=ne
   if(best){const g=grow(best.X,best.sg,best.fs,tol,X.t==='plane'?.09:.3);if(g.length<2)return null;best.fs=g;best.a=area(g)}
   return best}
  const span=(X,fs)=>{// angular range of normals about the axis
-  if(X.t==='plane')return 9;let mx=0;const s=sample(fs,60);for(const f of s)for(const g of s)mx=Math.max(mx,Math.acos(Math.max(-1,Math.min(1,dot(nrm(X,ctr(f)),nrm(X,ctr(g)))))));return mx};
+  if(X.t==='plane')return 9;let mx=0;const s=sample(fs,60);const N=s.map(f=>nrm(X,ctr(f)));let lo=1;for(let i=0;i<N.length;i++)for(let j=i+1;j<N.length;j++){const d=N[i][0]*N[j][0]+N[i][1]*N[j][1]+N[i][2]*N[j][2];if(d<lo)lo=d}return Math.acos(Math.max(-1,lo))};
  const penalty={plane:1,cyl:1,sph:.86,cone:.92,tor:.8};
  // candidates from seeds spread over the part, best (largest true area) accepted first
  const order=[...Array(F).keys()].sort((a,b)=>ar[b]-ar[a]);let Q=[];const nS=o.seeds||1500,seeds=new Set(order.slice(0,300));for(let i=0;i<nS;i++)seeds.add(order[Math.floor(i*F/nS)]);
@@ -9727,7 +9752,7 @@ function segment(m,o){const G=topo(m),{F,adj,n,ar,P}=G,T=m.tris,tol=o.tol,reg=ne
  {const fsOf=S.map(()=>[]);for(let f=0;f<F;f++)if(reg[f]>=0)fsOf[reg[f]].push(f);const axes=[];S.forEach((X,i)=>{const a=area(fsOf[i]);if((X.t==='cyl'||X.t==='plane')&&a>totA*.01)axes.push(X.t==='cyl'?X.a:X.n)});
   S.forEach((X,i)=>{if(X.t!=='sph'||fsOf[i].length<6)return;const P=pts(fsOf[i]),d0=Math.max(...P.map(p=>Math.abs(dist(X,p))));for(const ax of axes){const c=kasa(P,ax);if(!c)continue;const hs=P.map(p=>dot(sub(p,c.c),ax)),rs=P.map((p,j)=>len(add(sub(p,c.c),ax,-hs[j])));const mh=hs.reduce((a,b)=>a+b)/hs.length,mr=rs.reduce((a,b)=>a+b)/rs.length;let a=0,b=0;hs.forEach((h,j)=>{a+=(h-mh)*(rs[j]-mr);b+=(h-mh)**2});if(!b||Math.abs(a/b)>2.2||Math.abs(a/b)<.05)continue;const Y=lm({t:'cone',a:ax,c:add(c.c,ax,mh),r:mr,k:a/b},P,15);if(Math.abs(dot(Y.a,ax))<.9995||Math.abs(Y.k)>2.2||!(Y.r>0))continue;if(Math.max(...P.map(p=>Math.abs(dist(Y,p))))<=Math.max(d0*1.3,tol*.5)){S[i]={...Y,sg:sgn(Y,fsOf[i])};break}}})}
  return{G,reg,S,okF,pts,grow,ctr,vp}}
-return{fitPoly,segment,dist,nrm,project,lm,topo,fitPlane,kasa,solve,vec:{dot,sub,add,cross,len,norm,perp}}})();
+return{fitPoly,fitWrap,eig,segment,dist,nrm,project,lm,topo,fitPlane,kasa,solve,vec:{dot,sub,add,cross,len,norm,perp}}})();
 
 
 const CurvedModel=(m,c0,tol,st)=>{const CF=CurveFaces,{dot,sub,add,cross,len,norm,perp}=CF.vec;
@@ -9745,9 +9770,12 @@ function smooth(){for(let it=0;it<8;it++){let c=0;for(let f=0;f<F;f++){const r=r
 // 3 same surface twice -> one
 function merge(){let any=true,tot=0;while(any){any=false;const L=lists(),nb=new Map();for(let f=0;f<F;f++)for(let k=0;k<3;k++){const g=adj[f*3+k];if(g<0||reg[f]<0||reg[g]<=reg[f])continue;const key=reg[f]+','+reg[g];nb.set(key,(nb.get(key)||0)+elen(f,k))}
  const done=new Set();for(const key of nb.keys()){const[a,b]=key.split(',').map(Number);if(done.has(a)||done.has(b)||!L[a].length||!L[b].length)continue;const all=L[a].concat(L[b]),P=ptsOf(all);let ok=null;const aA=L[a].reduce((s,f)=>s+ar[f],0),aB=L[b].reduce((s,f)=>s+ar[f],0),big=aA>aB?a:b;
-  for(const X0 of new Set([S[big],S[a+b-big]])){const X=X0.t==='plane'?CF.fitPlane(P):CF.lm(X0,P,10);if(!X||!(X.t==='plane'||X.r>.4&&X.r<150&&Math.abs(X.k||0)<2.2))continue;if(Math.max(...P.map(p=>Math.abs(CF.dist(X,p))))>tol*1.05)continue;let s=0,sA=0;for(const f of all){const d=dot(CF.nrm(X,ctr(f)),fn[f])*ar[f];s+=d;sA+=ar[f]}if(Math.abs(s)<.97*sA)continue;X.sg=X0.t==='plane'&&s<0?-1:Math.sign(s);ok=X;break}
+  for(const X0 of new Set([S[big],S[a+b-big]])){const X=X0.t==='plane'?CF.fitPlane(P):CF.lm(X0,P,10);if(!X||!(X.t==='plane'||X.r>.4&&X.r<150&&Math.abs(X.k||0)<2.2))continue;{// the bulk of the points decides, a few strays may sit further out. Twins of one round surface get a little more room: a border between them would be pure noise
+   const Y=S[a+b-(X0===S[a]?a:b)],twin=X0.t===Y.t&&X0.t!=='plane'&&X0.t!=='sph'&&Math.abs(dot(X0.a,Y.a))>.995&&Math.abs(X0.r-Y.r)<.06*X0.r&&X0.sg===Y.sg;const d=P.map(p=>Math.abs(CF.dist(X,p))).sort((x,y)=>x-y);if(d[Math.floor(d.length*(twin?.9:.97))]>tol*1.05||d[d.length-1]>tol*(twin?2.2:1.6))continue}let s=0,sA=0;for(const f of all){const d=dot(CF.nrm(X,ctr(f)),fn[f])*ar[f];s+=d;sA+=ar[f]}if(Math.abs(s)<.97*sA)continue;X.sg=X0.t==='plane'&&s<0?-1:Math.sign(s);ok=X;break}
   if(ok){S[a]=ok;for(const f of L[b])reg[f]=a;done.add(a);done.add(b);any=true;tot++}}}return tot}
 function comps(minT){const seen=new Uint8Array(F),used=new Set();for(let s=0;s<F;s++){if(seen[s]||reg[s]<0)continue;const r=reg[s],q=[s];seen[s]=1;for(let i=0;i<q.length;i++)for(let k=0;k<3;k++){const g=adj[q[i]*3+k];if(g>=0&&!seen[g]&&reg[g]===r){seen[g]=1;q.push(g)}}let id=r;if(used.has(r)){id=S.length;S.push({...S[r]});used.add(id)}used.add(id);for(const f of q)reg[f]=id}}
+// everything up to the refit is the same every round: do it once
+if(!st.fix&&!st.pre){
 absorb(tol*1.5);smooth();merge();absorb(tol*1.5);smooth();merge();
 // tiny regions swallowed by a neighbour they nearly fit
 for(let pass=0;pass<2;pass++){comps();const L=lists();L.forEach((fs,r)=>{const a=fs.reduce((s,f)=>s+ar[f],0);if(!fs.length||a>4)return;const w=new Map();for(const f of fs)for(let k=0;k<3;k++){const g=adj[f*3+k];if(g>=0&&reg[g]>=0&&reg[g]!==r)w.set(reg[g],(w.get(reg[g])||0)+elen(f,k))}for(const[q]of[...w].sort((x,y)=>y[1]-x[1])){if(fs.every(f=>maxD(S[q],f)<=tol*1.6)&&fs.reduce((s,f)=>s+ar[f]*dot(CF.nrm(S[q],ctr(f)),fn[f])*S[q].sg,0)>.9*a){for(const f of fs)reg[f]=q;break}}});smooth()}
@@ -9758,7 +9786,8 @@ comps();
 {const L=lists();L.forEach((fs,r)=>{if(!fs.length)return;const X=S[r];if(X.t==='plane'&&fs.length>1){const Y=CF.fitPlane(ptsOf(fs));if(dot(Y.n,X.n)<0){Y.n=Y.n.map(x=>-x);Y.d=-Y.d}Y.sg=X.sg;if(Math.max(...ptsOf(fs).map(p=>Math.abs(CF.dist(Y,p))))<=tol*1.6)S[r]=Y}});
  let tn=0;L.forEach((fs,r)=>{const X=S[r];if(!fs.length||X.t!=='cyl')return;const w=new Map();for(const f of fs)for(let k=0;k<3;k++){const g=adj[f*3+k];if(g<0||reg[g]===r||reg[g]<0)continue;const P=S[reg[g]];if(P.t!=='plane')continue;const p=vp[T[f*3+k]],q=vp[T[f*3+(k+1)%3]],mid=[0,1,2].map(i=>(p[i]+q[i])/2);const c=dot(CF.nrm(X,mid),P.n)*X.sg*P.sg;if(c>Math.cos(.2))w.set(reg[g],(w.get(reg[g])||0)+len(sub(p,q)))}
   const W=[...w].filter(x=>x[1]>3).map(x=>S[x[0]]);if(!W.length)return;const P=ptsOf(fs),k=Math.sqrt(P.length)*3;const Y=CF.lm(X,P,20,Z=>W.flatMap(p=>{const s=X.sg*p.sg;return[k*(dot(p.n,Z.c)-p.d+s*Z.r),k*20*dot(p.n,Z.a)]}));if(Math.max(...P.map(p=>Math.abs(CF.dist(Y,p))))<=tol*1.6){S[r]={...Y,sg:X.sg};tn++}});}
-const badT=st.bad;{const L=lists();for(let r=0;r<L.length;r++){if(L[r].filter(f=>badT.has(f)).length>.5*L[r].length)for(const f of L[r])reg[f]=-1}}
+st.pre={reg:reg.slice(),S:S.map(x=>({...x}))}}else if(!st.fix){reg=st.pre.reg.slice();S=st.pre.S.map(x=>({...x}))}else{reg=Int32Array.from(st.fix.reg);S=st.fix.S().map(x=>{const y={...x};delete y.bent;y.org=x;return y})}
+const badT=st.bad;if(!st.fix){const L=lists();for(let r=0;r<L.length;r++){if(L[r].filter(f=>badT.has(f)).length>.5*L[r].length)for(const f of L[r])reg[f]=-1}}
 // smooth freeform faces for blend patches
 const POLYTOL=tol*1.35;
 function tryPoly(fs){let nn=[0,0,0];for(const f of fs)nn=add(nn,fn[f],ar[f]);if(len(nn)<1e-9)return null;nn=norm(nn);const big=fs.filter(f=>2*ar[f]/Math.max(elen(f,0),elen(f,1),elen(f,2))>.15);if(big.some(f=>dot(fn[f],nn)<.42))return null;
@@ -9776,21 +9805,27 @@ function fillPoly(){const seen=new Uint8Array(F);const work=fs=>{// connected pi
    const key=f=>{const c=ctr(f);return[...c,...fn[f].map(x=>x*6)]};const K=q.map(key),d=(a,b)=>a.reduce((s,x,i)=>s+(x-b[i])**2,0);let A=K[0];for(let t=0;t<2;t++)A=K.reduce((m,x)=>d(x,A)>d(m,A)?x:m,K[0]);let B=K.reduce((m,x)=>d(x,A)>d(m,A)?x:m,K[0]);let la;for(let t=0;t<12;t++){la=K.map(x=>d(x,A)<=d(x,B));const mean=v=>{const z=K.filter((_,i)=>la[i]===v),w=q.filter((_,i)=>la[i]===v).map(f=>ar[f]+1e-3);const W=w.reduce((s,x)=>s+x,0);return z.length?z[0].map((_,i)=>z.reduce((s,x,j)=>s+x[i]*w[j],0)/W):A};A=mean(true);B=mean(false)}
    const q1=q.filter((_,i)=>la[i]),q2=q.filter((_,i)=>!la[i]);if(!q1.length||!q2.length)continue;work(q1);work(q2)}};
  const left=[];for(let f=0;f<F;f++)if(reg[f]<0)left.push(f);work(left)}
-if(polyBad){comps();fillPoly();comps()}
+if(polyBad&&!st.fix){comps();fillPoly();comps()}
 // crumbs: a sliver or speck too small to be a face of its own joins the neighbour it lies closest to
-{for(let it=0;it<6;it++){let c=0;const seen=new Uint8Array(F);for(let s0=0;s0<F;s0++){if(reg[s0]>=0||seen[s0])continue;const q=[s0];seen[s0]=1;let a=0;for(let i=0;i<q.length;i++){a+=ar[q[i]];for(let k=0;k<3;k++){const g=adj[q[i]*3+k];if(reg[g]<0&&!seen[g]){seen[g]=1;q.push(g)}}}
-  const crumb=a<60*tol*tol;for(const f of q){const L=Math.max(elen(f,0),elen(f,1),elen(f,2)),thin=2*ar[f]/L<.6*tol;if(!crumb&&!thin)continue;let best=-1,bs=1e9;for(let k=0;k<3;k++){const g=adj[f*3+k];if(reg[g]<0)continue;const d=maxD(S[reg[g]],f);if(d<3*tol&&d-1e-3*elen(f,k)<bs&&(thin||dot(CF.nrm(S[reg[g]],ctr(f)),fn[f])*S[reg[g]].sg>.2)){bs=d-1e-3*elen(f,k);best=reg[g]}}if(best>=0){reg[f]=best;c++}}}if(!c)break}comps()}
+if(!st.fix){for(let it=0;it<6;it++){let c=0;const seen=new Uint8Array(F);for(let s0=0;s0<F;s0++){if(reg[s0]>=0||seen[s0]||(st.hard&&st.hard.has(s0)))continue;const q=[s0];seen[s0]=1;let a=0;for(let i=0;i<q.length;i++){a+=ar[q[i]];for(let k=0;k<3;k++){const g=adj[q[i]*3+k];if(reg[g]<0&&!seen[g]){seen[g]=1;q.push(g)}}}
+  const crumb=a<60*tol*tol;for(const f of q){if(st.hard&&st.hard.has(f))continue;const L=Math.max(elen(f,0),elen(f,1),elen(f,2)),thin=2*ar[f]/L<.6*tol;if(!crumb&&!thin)continue;let best=-1,bs=1e9;for(let k=0;k<3;k++){const g=adj[f*3+k];if(reg[g]<0)continue;const d=maxD(S[reg[g]],f);if(d<3*tol&&d-1e-3*elen(f,k)<bs&&(thin||dot(CF.nrm(S[reg[g]],ctr(f)),fn[f])*S[reg[g]].sg>.2)){bs=d-1e-3*elen(f,k);best=reg[g]}}if(best>=0){reg[f]=best;c++}}}if(!c)break}comps()}
 // facets that no surface took: a plane each
 for(let f=0;f<F;f++)if(reg[f]<0){reg[f]=S.length;S.push({t:'plane',n:fn[f],d:dot(fn[f],vp[T[f*3]]),sg:1,facet:true})}
 const rawT=st.raw;const rawR=new Map();{const L=lists();L.forEach((q,r)=>rawR.set(r,q.length>0&&q.filter(f=>rawT.has(f)).length>.5*q.length))}
-const regA=r=>{let s=0;for(let f=0;f<F;f++)if(reg[f]===r)s+=ar[f];return s};
+const regAr=[];for(let f=0;f<F;f++)regAr[reg[f]]=(regAr[reg[f]]||0)+ar[f];const regA=r=>regAr[r]||0;
+// an island: a patch with only one neighbour that lies on that neighbour's surface anyway is a stray, not a face
+const islands=()=>{const L=lists();let c=0;L.forEach((fs,r)=>{if(!fs.length)return;const nb=new Set();for(const f of fs)for(let k=0;k<3;k++){const g=adj[f*3+k];if(reg[g]!==r)nb.add(reg[g])}if(nb.size!==1||(st.hard&&st.hard.has(fs[0])))return;const q=[...nb][0];if(L[q].length<=fs.length||S[q].facet)return;const a=fs.reduce((x,f)=>x+ar[f],0);if(a>Math.max(.5,150*tol*tol))return;if(fs.every(f=>maxD(S[q],f)<=2.5*tol&&Math.abs(CF.dist(S[q],ctr(f)))<=2.5*tol)&&fs.reduce((x,f)=>x+ar[f]*dot(CF.nrm(S[q],ctr(f)),fn[f])*S[q].sg,0)>.5*a){for(const f of fs)reg[f]=q;c++}});return c};if(!st.fix)islands();
+// where surfaces do not quite share a point, the large true shapes stay exact and the small and freeform ones give way
+if(!st.even){let tA=0;for(let f=0;f<F;f++)tA+=ar[f];S.forEach((X,r)=>{const q=regA(r)/tA;X.w=X.facet?.05:(X.t==='poly'||X.t==='wrap')?.05:Math.max(.08,Math.min(1,q/.004))})}
 function model(){
 const V=vp.map(p=>p.slice()),inc=vp.map(()=>new Set());for(let f=0;f<F;f++)for(let k=0;k<3;k++)inc[T[f*3+k]].add(reg[f]);
 const NV=vp.length,he=new Map();for(let f=0;f<F;f++)for(let k=0;k<3;k++){const g=adj[f*3+k];if(g<0)throw new Error('the mesh is not a closed solid; fill its holes first');if(reg[g]!==reg[f])he.set(T[f*3+k]*NV+T[f*3+(k+1)%3],[reg[f],reg[g]])}
 const deg=new Map();for(const[k]of he){const a=Math.floor(k/NV);deg.set(a,(deg.get(a)||0)+1)}
 const isJ=v=>inc[v].size>2||deg.get(v)!==2;
 // closest point to all the given surfaces, held near where the mesh had it (blending surfaces have no sharp crossing to chase)
-const onto=(p0,Xs,cap,lam=.004)=>{let p=p0.slice();for(let it=0;it<30;it++){const A=[[lam,0,0],[0,lam,0],[0,0,lam]],b=[0,1,2].map(i=>lam*(p0[i]-p[i]));for(const X of Xs){const d=CF.dist(X,p),g=CF.nrm(X,p);for(let i=0;i<3;i++){b[i]-=g[i]*d;for(let j=0;j<3;j++)A[i][j]+=g[i]*g[j]}}const x=CF.solve(A,b);if(!x)break;p=add(p,x);const mv=len(sub(p,p0));if(mv>cap){p=add(p0,sub(p,p0),cap/mv);break}if(len(x)<1e-9)break}return{p,e:Math.max(...Xs.map(X=>Math.abs(CF.dist(X,p))))}};
+// a round face exactly tangent to a flat (or to a parallel round) touches it along one line: the plane through that line pins it down
+const TC=new Map(),tanP=(A,B)=>{if(!A.sq||!B.sq||(A.t!=='cyl'&&B.t!=='cyl'))return null;let m=TC.get(A);if(!m)TC.set(A,m=new Map());if(m.has(B))return m.get(B);let r=null;const[C,Q]=A.t==='cyl'?[A,B]:[B,A];if(Q.t==='plane'&&Math.abs(dot(C.a,Q.n))<1e-7&&Math.abs(Math.abs(dot(C.c,Q.n)-Q.d)-C.r)<1e-5){const n=norm(cross(C.a,Q.n));r={t:'plane',n,d:dot(n,C.c)}}m.set(B,r);return r};
+const onto=(p0,Xs0,cap,lam=.004)=>{let p=p0.slice(),Xs=Xs0;for(let i=0;i<Xs0.length;i++)for(let j=i+1;j<Xs0.length;j++){const t=tanP(Xs0[i],Xs0[j]);if(t){if(Xs===Xs0)Xs=Xs0.slice();Xs.push(t)}}for(let it=0;it<30;it++){const A=[[lam,0,0],[0,lam,0],[0,0,lam]],b=[0,1,2].map(i=>lam*(p0[i]-p[i]));for(const X of Xs){const d=CF.dist(X,p),g=CF.nrm(X,p),w=X.w||1;for(let i=0;i<3;i++){b[i]-=w*g[i]*d;for(let j=0;j<3;j++)A[i][j]+=w*g[i]*g[j]}}const x=CF.solve(A,b);if(!x)break;p=add(p,x);const mv=len(sub(p,p0));if(mv>cap){p=add(p0,sub(p,p0),cap/mv);break}if(len(x)<1e-9)break}return{p,e:Math.max(...Xs0.map(X=>Math.abs(CF.dist(X,p))))}};
 let jw=[];for(const v of deg.keys())if(isJ(v)){const r=onto(vp[v],[...inc[v]].map(i=>S[i]),.3,.01);V[v]=r.p;jw.push(r.e)}
 jw.sort((a,b)=>a-b);
 // chains
@@ -9798,12 +9833,28 @@ const E=[],heE=new Map(),nxt=new Map();for(const[k,[a,b]]of he){const u=Math.flo
 const chain=(u,v,a,b)=>{const c=[u,v];while(!isJ(c[c.length-1])&&c[c.length-1]!==u){const w=nxt.get(c[c.length-1]+':'+a+','+b);if(w===undefined)break;c.push(w)}return c};
 const start=[...he].sort((x,y)=>(isJ(Math.floor(y[0]/NV))?1:0)-(isJ(Math.floor(x[0]/NV))?1:0));
 for(const[k,[a,b]]of start){if(heE.has(k))continue;const c=chain(Math.floor(k/NV),k%NV,a,b),id=E.length;E.push({c,a,b});for(let i=0;i+1<c.length;i++){heE.set(c[i]*NV+c[i+1],[id,1,i]);heE.set(c[i+1]*NV+c[i],[id,-1,i])}}
+// razor-thin corners: a stub far shorter than the fit is noise, and the long edges on its two sides run into each other. Join its ends
+const rep=new Map(),find=v=>{while(rep.has(v))v=rep.get(v);return v};{const cnt=new Map();for(const e of E)for(const r of[e.a,e.b])cnt.set(r,(cnt.get(r)||0)+1);const val=new Map();for(const e of E)for(const v of[e.c[0],e.c[e.c.length-1]])val.set(v,(val.get(v)||0)+1);
+ const cl=E.map(e=>{let L=0;for(let i=1;i<e.c.length;i++)L+=len(sub(vp[e.c[i]],vp[e.c[i-1]]));return[L,e]}).filter(x=>x[0]<(st.tidy?4.5:3)*tol).sort((a,b)=>a[0]-b[0]);
+ for(const[L,e]of cl){const u=find(e.c[0]),v=find(e.c[e.c.length-1]);if(u===v||(!st.tidy&&(S[e.a].facet||S[e.b].facet))||cnt.get(e.a)<4||cnt.get(e.b)<4)continue;
+  // two edges between the same pair of points and faces would be left on top of each other
+  const X=new Set([...inc[u],...inc[v]]);if(!st.tidy&&[...X].some(i=>S[i].facet))continue;const nb=w=>new Set(E.filter(q=>!q.dead&&q!==e).flatMap(q=>{const a=find(q.c[0]),b=find(q.c[q.c.length-1]);return a===w?[b]:b===w?[a]:[]}));const nu=nb(u),nv=nb(v);if([...nu].some(x=>nv.has(x)))continue;
+  const m=[0,1,2].map(j=>(V[u][j]+V[v][j])/2),r=onto(m,[...X].map(i=>S[i]),2*tol,.01);if(r.e>(st.tidy?2.2:1.4)*tol)continue;/* four flats that do not share a point keep their little edge: forcing them together would bend one of them */if(st.fix&&r.e>.004&&[...X].filter(i=>S[i].t==='plane'&&!S[i].facet).length>3)continue;V[u]=r.p;rep.set(v,u);inc[u]=X;e.dead=1;cnt.set(e.a,cnt.get(e.a)-1);cnt.set(e.b,cnt.get(e.b)-1)}
+ for(const v of rep.keys())V[v]=V[find(v)].slice()}
 let worst=[];
 // a long mesh edge that spans a curved surface is bent onto it: add points until it follows
 const bend=(P,Xs,cap)=>{for(let lv=0;lv<5;lv++){const O=[P[0]];let ins=0;for(let i=0;i+1<P.length;i++){const a=P[i],d=P[i+1],m=[0,1,2].map(j=>(a[j]+d[j])/2);const e0=Math.max(...Xs.map(X=>Math.abs(CF.dist(X,m))));if(e0>.004&&len(sub(a,d))>.12){O.push(onto(m,Xs,Math.min(cap,.3*len(sub(a,d))),Xs.length>1?.02:.0005).p);ins++}O.push(d)}P=O;if(!ins)break}return P};
-for(const e of E){const A=S[e.a],B=S[e.b],c=e.c,closed=c[0]===c[c.length-1];let P=c.map(v=>V[v].slice());
+let M_x=0,M_h=[];
+// while merging, most edges are the same as last round: keep them
+const GC=st.fix?(st.gc||(st.gc=new Map())):null,gen=e=>{if(!GC)return gen0(e);const A=S[e.a],B=S[e.b],a=e.c[0],b=e.c[e.c.length-1],k=a+','+e.c[1]+','+b+','+e.c.length+','+(e.lv||0)+(e.slide?'s':'')+(rawR.get(e.a)?'r':'')+(rawR.get(e.b)?'R':'')+(regA(e.a)>100?'g':'')+(regA(e.b)>100?'G':'')+','+(A.w||1).toFixed(3)+','+(B.w||1).toFixed(3),z=[...V[a],...V[b]],h=GC.get(k);
+ if(h&&h.A===A.org&&h.B===B.org&&h.z.every((x,i)=>x===z[i])){e.P=h.P;e.kind=h.kind;e.circ=h.circ;if(h.X&&h.XP===h.P){e.X=h.X;e.XP=h.XP}if(h.ba)A.bent=1;if(h.bb)B.bent=1;e.gc=h;const id=e.id;for(const w of h.w)worst.push([w,id]);return}
+ const n=worst.length,ba=A.bent,bb=B.bent;delete A.bent;delete B.bent;gen0(e);e.gc={A:A.org,B:B.org,z,P:e.P,kind:e.kind,circ:e.circ,ba:A.bent,bb:B.bent,w:worst.slice(n).map(x=>x[0])};if(ba)A.bent=ba;if(bb)B.bent=bb;GC.set(k,e.gc)};
+const gen0=e=>{const A=S[e.a],B=S[e.b],c=e.c,closed=c[0]===c[c.length-1];let P=c.map(v=>V[v].slice());
  if(A.facet||B.facet){for(let i=1;i+1<P.length;i++)P[i]=onto(P[i],[A,B],.3).p;e.P=P;e.kind='poly';if(P.length===2)e.kind='line';if(P.length===2&&A.facet!==B.facet){const X=A.facet?B:A;if(X.t!=='plane'){const Q=bend(P,[X],.8);if(Q.length>2){e.P=Q;e.kind='spl';(A.facet?A:B).bent=1}}}}
- else if(rawR.get(e.a)||rawR.get(e.b)){for(let i=1;i+1<P.length;i++)P[i]=onto(P[i],[A,B],.2,.03).p;if(closed)P[P.length-1]=P[0].slice();if(!(A.t==='plane'&&B.t==='plane'))P=bend(P,[A,B],1);e.P=P;e.kind=P.length===2?'line':'spl';if(A.t==='plane'&&B.t==='plane'&&!closed){e.P=[P[0],P[P.length-1]];e.kind='line'}}
+ else if(e.lv>=3){// as the mesh has it, point for point: mesh edges never cross
+  if(P.length>12){const keep=new Uint8Array(P.length);keep[0]=keep[P.length-1]=1;const q=[[0,P.length-1]];if(closed){const h=P.length>>1;keep[h]=1;q.length=0;q.push([0,h],[h,P.length-1])}while(q.length){const[i,j]=q.pop();const d=sub(P[j],P[i]),l=len(d)||1e-12;let w=0,k=-1;for(let x=i+1;x<j;x++){const v=sub(P[x],P[i]),t=Math.max(0,Math.min(1,dot(v,d)/l/l)),z=len(add(v,d,-t));if(z>w){w=z;k=x}}if(w>.1*tol){keep[k]=1;q.push([i,k],[k,j])}}P=P.filter((_,i)=>keep[i])}
+  const O=[P[0]];for(let i=0;i+1<P.length;i++)O.push([0,1,2].map(j=>(P[i][j]+P[i+1][j])/2),P[i+1]);e.P=P.length>2?O:P;e.kind=P.length>2?'spl':'line';if(P.length===2&&!(A.t==='plane'&&B.t==='plane')){const Q=[];for(let i=0;i<=4;i++)Q.push([0,1,2].map(j=>P[0][j]+(P[1][j]-P[0][j])*i/4));for(let i=1;i<4;i++)Q[i]=onto(Q[i],[A,B],.15,.05).p;e.P=Q;e.kind='spl'}}
+ else if(e.lv||(!e.slide&&(rawR.get(e.a)||rawR.get(e.b)))){for(let i=1;i+1<P.length;i++)P[i]=onto(P[i],[A,B],e.lv===2?.08:.2,e.lv===2?.3:.03).p;if(closed)P[P.length-1]=P[0].slice();if(!(A.t==='plane'&&B.t==='plane'))P=bend(P,[A,B],1);e.P=P;e.kind=P.length===2?'line':'spl';if(A.t==='plane'&&B.t==='plane'&&!closed){e.P=[P[0],P[P.length-1]];e.kind='line'}}
  else{const mid=P[Math.floor(P.length/2)];const ct=Math.abs(dot(CF.nrm(A,mid),CF.nrm(B,mid)));
   // resample evenly, smooth when the two surfaces blend into each other, put back on both
   const L=[0];for(let i=1;i<P.length;i++)L.push(L[i-1]+len(sub(P[i],P[i-1])));const tot=L[L.length-1];const N=Math.max(P.length>2?4:2,Math.min(60,Math.ceil(tot/.8)+1,P.length*3));const at=s=>{let i=1;while(i<L.length-1&&L[i]<s)i++;const t=(s-L[i-1])/(L[i]-L[i-1]||1);return add(P[i-1],sub(P[i],P[i-1]),t)};
@@ -9811,117 +9862,450 @@ for(const e of E){const A=S[e.a],B=S[e.b],c=e.c,closed=c[0]===c[c.length-1];let 
   const flat=A.t==='plane'&&B.t==='plane';const sm=ct>.985?10:2,Q0=Q.map(q=>q.slice()),segL=Math.max(...c.slice(1).map((v,i)=>len(sub(vp[v],vp[c[i]])))),lim=Math.max(.35,.28*segL);
   if(flat&&!closed){Q=[Q[0],Q[Q.length-1]]}
   else for(let it=0;it<sm;it++){const R=Q.map(q=>q.slice());for(let i=closed?0:1;i<Q.length-1;i++){const p=Q[i===0?Q.length-2:i-1],q=Q[i+1];if(it<sm-1||ct>.985)R[i]=[0,1,2].map(j=>.5*Q[i][j]+.25*(p[j]+q[j]));{const dv=sub(R[i],Q0[i]),l=len(dv);if(l>lim)R[i]=add(Q0[i],dv,lim/l)}R[i]=onto(R[i],[A,B],.4).p}if(closed)R[Q.length-1]=R[0].slice();Q=R}
-  {const gap=q=>Math.max(Math.abs(CF.dist(A,q)),Math.abs(CF.dist(B,q)));if(!flat&&!closed&&Math.max(...Q.map(gap))>.15&&lists()[e.a].length&&regA(e.a)>100&&regA(e.b)>100){const K=[];for(let i=0;i+1<Q.length;i++){K.push(Q[i],[0,1,2].map(j=>(Q[i][j]+Q[i+1][j])/2))}K.push(Q[Q.length-1]);Q=K.map((q,i)=>i===0||i===K.length-1?q:onto(q,[A,B],3,1e-6).p)}}
+  if(!flat&&!closed){const gap=q=>Math.max(Math.abs(CF.dist(A,q)),Math.abs(CF.dist(B,q))),g0=Math.max(...Q.map(gap));if(g0>Math.min(.15,1.2*tol)){const bigs=e.slide||regA(e.a)>100&&regA(e.b)>100,K=[];for(let i=0;i+1<Q.length;i++){K.push(Q[i],[0,1,2].map(j=>(Q[i][j]+Q[i+1][j])/2))}K.push(Q[Q.length-1]);const cap=bigs?3:Math.min(1.2,.3*tot),K2=K.map((q,i)=>i===0||i===K.length-1?q:onto(q,[A,B],cap,1e-6).p);if(bigs||Math.max(...K2.slice(1,-1).map(gap))<.5*g0)Q=K2}}
   e.P=Q;e.kind=Q.length===2?'line':'spl';
   const a0=Q[0],a1=Q[Q.length-1],d=norm(sub(a1,a0));if(!closed){let w=0;for(const p of Q){const v=sub(p,a0);w=Math.max(w,len(add(v,d,-dot(v,d))))}if(w<.004){e.kind='line';e.P=[a0,a1]}}
   if(e.kind==='spl'){// circle?
    const pl=CF.fitPlane(closed?Q.slice(1):Q);if(Math.max(...Q.map(p=>Math.abs(CF.dist(pl,p))))<.006){const k=CF.kasa(closed?Q.slice(1):Q,pl.n);if(k&&k.r<500&&Math.max(...Q.map(p=>Math.abs(len(add(sub(p,k.c),pl.n,-dot(sub(p,k.c),pl.n)))-k.r)))<.006){e.kind='circ';e.circ={c:k.c,r:k.r,n:pl.n}}}}
  }
- for(let i=0;i+1<e.P.length;i++){const q=[0,1,2].map(j=>(e.P[i][j]+e.P[i+1][j])/2);const pq=e.kind==='line'||e.kind==='poly'?q:e.P[i];worst.push([Math.max(Math.abs(CF.dist(A,pq)),Math.abs(CF.dist(B,pq))),E.indexOf(e)])}}
+ for(let i=0;i+1<e.P.length;i++){const q=[0,1,2].map(j=>(e.P[i][j]+e.P[i+1][j])/2);const pq=e.kind==='line'||e.kind==='poly'?q:e.P[i];worst.push([Math.max(Math.abs(CF.dist(A,pq)),Math.abs(CF.dist(B,pq))),e.id])}};
+// edges the checker complained about start out closer to the mesh
+const eKey=e=>{const a=e.c[0],b=e.c[e.c.length-1];return Math.min(a,b)+','+Math.max(a,b)+','+e.c.length};if(st.elv)for(const e of E){const l=st.elv.get(eKey(e));if(l>0)e.lv=l;else if(l<0)e.slide=1}
+E.forEach((e,i)=>e.id=i);for(const e of E){if(e.dead){e.P=[V[e.c[0]],V[e.c[0]]];e.kind='line'}else gen(e)}
+// edges of one face must not cross: test each face's outline in its own flat chart, and hold crossing edges closer to the mesh
+{const chart=(X,ref)=>{if(X.t==='plane'){const e=perp(X.n),g=cross(X.n,e);return p=>[dot(p,e),dot(p,g)]}if(X.t==='poly')return p=>{const v=sub(p,X.o);return[dot(v,X.e1),dot(v,X.e2)]};
+  if(X.t==='wrap'){return p=>{const v=sub(p,X.c);return[Math.atan2(dot(v,X.e2),dot(v,X.e1))*X.C[0],dot(v,X.a)]}}
+  if(X.t==='sph'){const z=norm(ref.reduce((m,p)=>add(m,norm(sub(p,X.c))),[0,0,0])),e=perp(z),g=cross(z,e);return p=>{const v=norm(sub(p,X.c)),k=X.r/Math.max(.05,1+dot(v,z))*2;return[dot(v,e)*k,dot(v,g)*k]}}
+  const e=perp(X.a),g=cross(X.a,e);return p=>{const v=sub(p,X.c);return[Math.atan2(dot(v,g),dot(v,e))*X.r,dot(v,X.a)]}};
+ const byR=new Map();E.forEach((e,i)=>{if(e.dead)return;for(const r of[e.a,e.b]){if(!byR.has(r))byR.set(r,[]);byR.get(r).push(i)}});let dirty=new Set(byR.keys());
+ for(let it=0;it<5&&dirty.size;it++){const hit=new Set();for(const r of dirty){const X=S[r],ids=byR.get(r);if(X.facet||ids.length<2)continue;const xc=st.fix&&(st.xc||(st.xc=new Map())),xo=xc&&xc.get(r),x1=xc&&ids.map(i=>E[i].P);if(xo&&xo.S===X.org&&xo.P.length===x1.length&&xo.P.every((p,i)=>p===x1[i]))continue;const h0=[];const all=ids.flatMap(i=>E[i].P),ch=chart(X,all),per=(X.t==='cyl'||X.t==='cone')?2*Math.PI*X.r:0,sg=[];
+   for(const i of ids){const e=E[i];if(!e.X||e.XP!==e.P){e.X=e.kind==='spl'&&e.P.length>2?curvedSpline.along(e.P,3):e.P;e.XP=e.P;if(e.gc&&e.gc.P===e.P){e.gc.X=e.X;e.gc.XP=e.XP}}const Q=e.X.map(ch);for(let k=0;k+1<Q.length;k++){let a=Q[k],b=Q[k+1];if(per){b=[b[0]-per*Math.round((b[0]-a[0])/per),b[1]]}sg.push([a,b,i,k,Q.length-1])}}
+   const len2=sg.map(q=>[Math.min(q[0][0],q[1][0]),Math.max(q[0][0],q[1][0]),Math.min(q[0][1],q[1][1]),Math.max(q[0][1],q[1][1])]);
+   for(let a=0;a<sg.length;a++)for(let b=a+1;b<sg.length;b++){const p=sg[a],q=sg[b];if(p[2]===q[2]&&(Math.abs(p[3]-q[3])<=1||Math.abs(p[3]-q[3])>=p[4]-1))continue;const A1=len2[a],B1=len2[b];if(A1[2]>B1[3]||B1[2]>A1[3])continue;let sh=0;if(per)sh=per*Math.round((p[0][0]-q[0][0])/per);if(A1[0]>B1[1]+sh||B1[0]+sh>A1[1])continue;
+    const ux=p[1][0]-p[0][0],uy=p[1][1]-p[0][1],vx=q[1][0]-q[0][0],vy=q[1][1]-q[0][1],wx=q[0][0]+sh-p[0][0],wy=q[0][1]-p[0][1],D=ux*vy-uy*vx;if(Math.abs(D)<1e-14)continue;const t=(wx*vy-wy*vx)/D,u=(wx*uy-wy*ux)/D;if(t<-1e-9||t>1+1e-9||u<-1e-9||u>1+1e-9)continue;
+    const x=[p[0][0]+t*ux,p[0][1]+t*uy];// touching at a shared corner is fine
+    const e1=E[p[2]],e2=E[q[2]];const nearEnd=(e,ch2,s0)=>[e.P[0],e.P[e.P.length-1]].some(w=>{const z=ch2(w);let dx=z[0]+s0-x[0];if(per)dx-=per*Math.round(dx/per);return Math.hypot(dx,z[1]-x[1])<2e-3});if(p[2]!==q[2]&&nearEnd(e1,ch,0)&&nearEnd(e2,ch,sh))continue;hit.add(p[2]);hit.add(q[2]);h0.push(1)}if(xc){if(h0.length)xc.delete(r);else xc.set(r,{S:X.org,P:x1})}}
+  dirty=new Set();for(const i of hit){const e=E[i];if(S[e.a].facet||S[e.b].facet)continue;if((e.lv||0)>=3||e.slide)continue;e.lv=(e.lv||0)+1;gen(e);dirty.add(e.a);dirty.add(e.b)}M_x=hit.size;M_h=[...hit]}}
 worst.sort((a,b)=>a[0]-b[0]);const bentE=new Map();for(const e of E)for(const r of[e.a,e.b])if(S[r].bent)bentE.set(r,(bentE.get(r)||[]).concat([e]));
 // loops per region
 const faces=[];const L=lists();L.forEach((fs,r)=>{if(!fs.length)return;const inR=new Set(fs),used=new Set(),loops=[];for(const f of fs)for(let k=0;k<3;k++){const g=adj[f*3+k];if(reg[g]===r||used.has(f*3+k))continue;const lp=[];let F1=f,K=k;for(;;){used.add(F1*3+K);lp.push(T[F1*3+K]*NV+T[F1*3+(K+1)%3]);// next border half-edge about the end vertex, turning inside the region
    let ff=F1,kk=(K+1)%3,gd=0;while(reg[adj[ff*3+kk]]===r&&gd++<999){const h=adj[ff*3+kk];const v=T[ff*3+kk];let j=0;while(T[h*3+j]!==v)j++;ff=h;kk=j}F1=ff;K=kk;if(F1===f&&K===k)break;if(used.has(F1*3+K))break}
   const el=[];for(const h of lp){const x=heE.get(h);if(E[x[0]].kind==='poly'){el.push([x[0],x[1],x[2]]);continue}const last=el[el.length-1];if(!last||last[0]!==x[0]||last[2]!==undefined)el.push([x[0],x[1]])}
   if(el.length>1&&el[0][0]===el[el.length-1][0]&&el[0][2]===undefined&&el[0][1]===el[el.length-1][1]){const ch=E[el[0][0]].c;const h0=lp[0],u=Math.floor(h0/NV),w=el[0][1]>0?ch[0]:ch[ch.length-1];if(u!==w)el.pop()}
-  loops.push(el)}
- let SS=S[r];if(SS.bent){const Q=[];for(const e of bentE.get(r)){let P=e.P;while(P.length<9){const O=[P[0]];for(let i=0;i+1<P.length;i++)O.push([0,1,2].map(j=>(P[i][j]+P[i+1][j])/2),P[i+1]);P=O}Q.push(...P)}let bs=1e9;for(const g of[1,2,3]){const X=CF.fitPoly(Q,Q.map(()=>1),SS.n,g);if(!X)continue;const w=Math.max(...Q.map(p=>Math.abs(CF.dist(X,p))));if(w<bs*.7){bs=w;SS={...X,facet:true}}}}
- faces.push({r,S:SS,loops,tris:fs.length,area:fs.reduce((s,f)=>s+ar[f],0)})});
-return{V,E:E.map(e=>({a:e.a,b:e.b,v0:e.c[0],v1:e.c[e.c.length-1],kind:e.kind,P:e.P,c:e.c,circ:e.circ})),faces,q:(p)=>[jw[Math.floor(jw.length*p)],worst[Math.min(worst.length-1,Math.floor(worst.length*p))][0]]}}
+  const e2=el.filter(x=>!E[x[0]].dead);if(e2.length)loops.push(e2)}
+ let SS=S[r];if(SS.bent){const Q=[];for(const e of bentE.get(r)){let P=e.P;while(P.length<9){const O=[P[0]];for(let i=0;i+1<P.length;i++)O.push([0,1,2].map(j=>(P[i][j]+P[i+1][j])/2),P[i+1]);P=O}Q.push(...P)}let bs=1e9;const n0=SS.n.map(x=>x*(SS.sg||1));for(const g of[1,2,3,4,5]){const X=CF.fitPoly(Q,Q.map(()=>1),n0,g);if(!X)continue;const w=Math.max(...Q.map(p=>Math.abs(CF.dist(X,p))));if(w<bs*.7){bs=w;SS={...X,facet:true}}}}
+ faces.push({r,S:SS,S0:S[r].org||S[r],loops,tris:fs.length,area:fs.reduce((s,f)=>s+ar[f],0)})});
+return{crossings:M_x,crossE:M_h,eKeys:E.map(eKey),V,E:E.map(e=>({a:e.a,b:e.b,dead:e.dead,v0:find(e.c[0]),v1:find(e.c[e.c.length-1]),kind:e.kind,P:e.P,c:e.c,circ:e.circ,lv:e.lv})),faces,q:(p)=>[jw[Math.floor(jw.length*p)],worst[Math.min(worst.length-1,Math.floor(worst.length*p))][0]]}}
 
 const M=model();M.reg=reg;return M};
-const curvedSTEP=(()=>{const CF=CurveFaces,{dot,sub,add,cross,len,norm,perp}=CF.vec;
+const curvedSpline=(()=>{const CF=CurveFaces,{sub,len}=CF.vec;
 function spline(P){const n=P.length;const t=[0];for(let i=1;i<n;i++)t.push(t[i-1]+(len(sub(P[i],P[i-1]))||1e-9));const L=t[n-1];for(let i=0;i<n;i++)t[i]/=L;
  const K=[0,0,0,0,...t.slice(1,-1),1,1,1,1],m=n+2;const N=(i,p,u)=>{if(p===0)return(u>=K[i]&&u<K[i+1])||(u===1&&K[i+1]===1&&K[i]<1)?1:0;const a=K[i+p]-K[i],b=K[i+p+1]-K[i+1];return(a?(u-K[i])/a*N(i,p-1,u):0)+(b?(K[i+p+1]-u)/b*N(i+1,p-1,u):0)};
- const D2=(i,u)=>{const p=3,h=1;const d=(i,p,u)=>{const a=K[i+p]-K[i],b=K[i+p+1]-K[i+1];return p*((a?N(i,p-1,u)/a:0)-(b?N(i+1,p-1,u)/b:0))};const a=K[i+p]-K[i],b=K[i+p+1]-K[i+1];return p*((a?d(i,p-1,u)/a:0)-(b?d(i+1,p-1,u)/b:0))};
- const A=[];const rhs=[];for(let i=0;i<n;i++){A.push(Array.from({length:m},(_,j)=>N(j,3,t[i])));rhs.push(P[i])}A.push(Array.from({length:m},(_,j)=>D2(j,0)*1e-2));rhs.push([0,0,0]);A.push(Array.from({length:m},(_,j)=>D2(j,1)*1e-2));rhs.push([0,0,0]);
- const X=[0,1,2].map(k=>CF.solve(A,rhs.map(r=>r[k])));if(X.some(x=>!x))return null;return{C:X[0].map((_,i)=>[X[0][i],X[1][i],X[2][i]]),k:t,m:t.map((_,i)=>i===0||i===n-1?4:1)}}
-return function(M,name){let q=0;const out=[],id=s=>{out.push(`#${++q}=${s};`);return'#'+q},R=x=>{let s=(Math.abs(x)<1e-12?0:x).toFixed(9).replace(/0+$/,'');return s},pt=p=>id(`CARTESIAN_POINT('',(${p.map(R).join(',')}))`),dr=d=>id(`DIRECTION('',(${norm(d).map(x=>{let s=(Math.abs(x)<1e-15?0:x).toFixed(14).replace(/0+$/,'');return s}).join(',')}))`),ax=(p,z,x)=>id(`AXIS2_PLACEMENT_3D('',${pt(p)},${dr(z)},${dr(x||perp(z))})`);
+ const D2=(i,u)=>{const p=3;const d=(i,p,u)=>{const a=K[i+p]-K[i],b=K[i+p+1]-K[i+1];return p*((a?N(i,p-1,u)/a:0)-(b?N(i+1,p-1,u)/b:0))};const a=K[i+p]-K[i],b=K[i+p+1]-K[i+1];return p*((a?d(i,p-1,u)/a:0)-(b?d(i+1,p-1,u)/b:0))};
+ // only a few neighbouring points matter at each point, so the system is a narrow band: solve it as one
+ const R=[],row=(f,u,lo,hi,s,b)=>{const v=new Map();for(let j=Math.max(0,lo);j<=Math.min(m-1,hi);j++){const x=f(j,u)*s;if(x)v.set(j,x)}R.push([v,b.slice()])};
+ for(let i=0;i<n;i++){row((j,u)=>N(j,3,u),t[i],i-1,i+4,1,P[i]);if(i===0){const w=(t[1]-t[0])**2;row(D2,0,0,3,w,[0,0,0])}if(i===n-2){const w=(t[n-1]-t[n-2])**2;row(D2,1,m-4,m-1,w,[0,0,0])}}
+ for(let c=0;c<m;c++){let p=c;for(let i=c+1;i<Math.min(m,c+6);i++)if(Math.abs(R[i][0].get(c)||0)>Math.abs(R[p][0].get(c)||0))p=i;const d=R[p][0].get(c)||0;if(Math.abs(d)<1e-14)return null;const w=R[c];R[c]=R[p];R[p]=w;for(let i=c+1;i<Math.min(m,c+6);i++){const f=(R[i][0].get(c)||0)/d;if(!f)continue;R[i][0].delete(c);for(const[j,x]of R[c][0])if(j>c)R[i][0].set(j,(R[i][0].get(j)||0)-f*x);for(let k=0;k<3;k++)R[i][1][k]-=f*R[c][1][k]}}
+ const X=Array(m);for(let c=m-1;c>=0;c--){const b=R[c][1].slice();let d=1;for(const[j,x]of R[c][0]){if(j===c)d=x;else for(let k=0;k<3;k++)b[k]-=x*X[j][k]}X[c]=b.map(q=>q/d)}
+ return{C:X,k:t,m:t.map((_,i)=>i===0||i===n-1?4:1)}}
+// points along the curve as it will really be written, n per stretch
+const along=(P,n)=>{const B=spline(P);if(!B)return P;const K=[0,0,0,0,...B.k.slice(1,-1),1,1,1,1],o=[];const ev=u=>{let k=3;while(k<K.length-5&&K[k+1]<=u)k++;const d=[0,1,2,3].map(i=>B.C[k-3+i].slice());for(let r=1;r<=3;r++)for(let i=3;i>=r;i--){const a=(u-K[k-3+i])/((K[i+1+k-r]-K[k-3+i])||1);for(let q=0;q<3;q++)d[i][q]=(1-a)*d[i-1][q]+a*d[i][q]}return d[3]};
+ for(let i=0;i+1<B.k.length;i++){o.push(P[i]);for(let j=1;j<n;j++)o.push(ev(B.k[i]+(B.k[i+1]-B.k[i])*j/n))}o.push(P[P.length-1]);return o};return{along,spline}})();
+const curvedSTEP=(()=>{const CF=CurveFaces,{dot,sub,add,cross,len,norm,perp}=CF.vec;
+const spline=curvedSpline.spline;
+return function(M,name,only){let q=0;const out=[],id=s=>{out.push(`#${++q}=${s};`);return'#'+q},R=x=>{let s=(Math.abs(x)<1e-12?0:x).toFixed(10).replace(/0+$/,'');return s},pt=p=>id(`CARTESIAN_POINT('',(${p.map(R).join(',')}))`),dr=d=>id(`DIRECTION('',(${norm(d).map(x=>{let s=(Math.abs(x)<1e-15?0:x).toFixed(14).replace(/0+$/,'');return s}).join(',')}))`),ax=(p,z,x)=>id(`AXIS2_PLACEMENT_3D('',${pt(p)},${dr(z)},${dr(x||perp(z))})`);
 const vx=new Map(),vert=(v,p)=>{let i=vx.get(v);if(!i){i=id(`VERTEX_POINT('',${pt(p)})`);vx.set(v,i)}return i};
 const line=(a,b,p,r)=>{const d=sub(r,p),l=len(d);return id(`EDGE_CURVE('',${a},${b},${id(`LINE('',${pt(p)},${id(`VECTOR('',${dr(d)},${R(l||1)})`)})`)},.T.)`)};
-const ed=M.E.map(e=>{const P=e.P;if(e.kind==='poly')return P.slice(1).map((p,i)=>line(vert(e.c[i],P[i]),vert(e.c[i+1],p),P[i],p));const a=vert(e.v0,P[0]),b=vert(e.v1,P[P.length-1]);if(e.kind==='line')return line(a,b,P[0],P[1]);
+const edC=[],ed=i=>edC[i]!==undefined?edC[i]:(edC[i]=mkE(M.E[i]));const mkE=(e=>{if(e.dead)return 0;const P=e.P;if(e.kind==='poly')return P.slice(1).map((p,i)=>line(vert(e.c[i],P[i]),vert(e.c[i+1],p),P[i],p));const a=vert(e.v0,P[0]),b=vert(e.v1,P[P.length-1]);if(e.kind==='line')return line(a,b,P[0],P[1]);
  if(e.kind==='circ'){let s=0;const c=e.circ;for(let i=0;i+1<P.length;i++)s+=dot(cross(sub(P[i],c.c),sub(P[i+1],c.c)),c.n);const z=s>0?c.n:c.n.map(x=>-x);const v=sub(P[0],c.c);return id(`EDGE_CURVE('',${a},${b},${id(`CIRCLE('',${ax(c.c,z,add(v,z,-dot(v,z)))},${R(c.r)})`)},.T.)`)}
  const B=spline(P);if(!B)return line(a,b,P[0],P[P.length-1]);return id(`EDGE_CURVE('',${a},${b},${id(`B_SPLINE_CURVE_WITH_KNOTS('',3,(${B.C.map(pt).join(',')}),.UNSPECIFIED.,.F.,.F.,(${B.m.join(',')}),(${B.k.map(x=>{let s=x.toFixed(12).replace(/0+$/,'');return s}).join(',')}),.UNSPECIFIED.)`)},.T.)`)});
-const ff=M.faces.map(f=>{const S=f.S;let sf,ss='.T.';if(S.t==='plane'){const n=S.n.map(x=>x*S.sg);sf=id(`PLANE('',${ax(S.n.map(x=>x*S.d),n)})`)}else if(S.t==='poly'){// polynomial -> Bezier net over the patch's own rectangle
+// where a round surface's hidden seam goes: the middle of the widest stretch of angle the face does not use
+const seam=(f,a,c)=>{const e=perp(a),g=cross(a,e),TW=2*Math.PI,ang=p=>{const v=sub(p,c);return Math.atan2(dot(v,g),dot(v,e))};const pick=A=>{A.sort((x,y)=>x-y);let bg=A[0]+TW-A[A.length-1],at=A[A.length-1]+bg/2;for(let i=1;i<A.length;i++)if(A[i]-A[i-1]>bg){bg=A[i]-A[i-1];at=A[i-1]+bg/2}return[bg,at]};
+ const D=[],N=[];for(const l of f.loops)for(const q of l){const P=M.E[q[0]].P;N.push(ang(P[0]),ang(P[P.length-1]));for(let i=0;i+1<P.length;i++){const u=ang(P[i]);let d=ang(P[i+1])-u;d-=TW*Math.round(d/TW);const n=Math.max(1,Math.ceil(Math.abs(d)/.04));for(let k=0;k<n;k++){let x=u+d*k/n;x-=TW*Math.round(x/TW);D.push(x)}}}
+ if(!D.length)return e;let[g0,at]=pick(D);if(g0<.1)[g0,at]=pick(N);return add(e.map(x=>x*Math.cos(at)),g,Math.sin(at))};
+const ff=(only?M.faces.filter(f=>only.has(f.r)):M.faces).map(f=>{const S=f.S;let sf,ss='.T.';if(S.t==='plane'){const n=S.n.map(x=>x*S.sg);sf=id(`PLANE('',${ax(S.n.map(x=>x*S.d),n)})`)}else if(S.t==='bsp'){ss=S.sg>0?'.T.':'.F.';sf=SplineSurf.step(S,{pt,id,R})}else if(S.t==='poly'){// polynomial -> Bezier net over the patch's own rectangle
  const g=S.g,bin=(a,b)=>{let r=1;for(let i=0;i<b;i++)r=r*(a-i)/(i+1);return r},h=1.6;const c=Array.from({length:g+1},()=>Array(g+1).fill(0));let k=0;for(let i=0;i<=g;i++)for(let j=0;i+j<=g;j++)c[i][j]=S.C[k++];
  // u=-h+2h s : power basis in s, then Bernstein
  const sh=Array.from({length:g+1},(_,i)=>Array.from({length:g+1},(_,q)=>q<=i?bin(i,q)*(-h)**(i-q)*(2*h)**q:0));const tb=Array.from({length:g+1},(_,q)=>Array.from({length:g+1},(_,I)=>I>=q?bin(I,q)/bin(g,q):0));const M1=sh.map(r=>Array.from({length:g+1},(_,I)=>r.reduce((s,x,q)=>s+x*tb[q][I],0)));
  const rows=[];for(let I=0;I<=g;I++){const row=[];for(let J=0;J<=g;J++){let z=0;for(let i=0;i<=g;i++)for(let j=0;j<=g;j++)z+=c[i][j]*M1[i][I]*M1[j][J];row.push(pt(add(add(add(S.o,S.e1,S.L*(-h+2*h*I/g)),S.e2,S.L*(-h+2*h*J/g)),S.n,z)))}rows.push('('+row.join(',')+')')}
- sf=id(`B_SPLINE_SURFACE_WITH_KNOTS('',${g},${g},(${rows.join(',')}),.UNSPECIFIED.,.F.,.F.,.F.,(${g+1},${g+1}),(${g+1},${g+1}),(0.,1.),(0.,1.),.UNSPECIFIED.)`)}else{ss=S.sg>0?'.T.':'.F.';if(S.t==='cyl')sf=id(`CYLINDRICAL_SURFACE('',${ax(S.c,S.a)},${R(S.r)})`);if(S.t==='sph')sf=id(`SPHERICAL_SURFACE('',${ax(S.c,[0,0,1])},${R(S.r)})`);if(S.t==='tor')sf=id(`TOROIDAL_SURFACE('',${ax(S.c,S.a)},${R(S.R)},${R(S.r)})`);if(S.t==='cone')sf=id(`CONICAL_SURFACE('',${ax(S.c,S.k>0?S.a:S.a.map(x=>-x))},${R(S.r)},${R(Math.atan(Math.abs(S.k)))})`)}
- const lp=f.loops.map((l,i)=>id(`FACE_BOUND('',${id(`EDGE_LOOP('',(${l.map(([e,s,k])=>id(`ORIENTED_EDGE('',*,*,${k!==undefined?ed[e][s>0?k:k]:ed[e]},${s>0?'.T.':'.F.'})`)).join(',')}))`)},.T.)`));return id(`ADVANCED_FACE('r${f.r}',(${lp.join(',')}),${sf},${ss})`)});
-const o=id(`MANIFOLD_SOLID_BREP('${name}',${id(`CLOSED_SHELL('',(${ff.join(',')}))`)})`);const mm=id(`(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.))`),rd=id(`(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.))`),sr=id(`(NAMED_UNIT(*)SI_UNIT($,.STERADIAN.)SOLID_ANGLE_UNIT())`),un=id(`UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-03),${mm},'distance_accuracy_value','')`),cx=id(`(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((${un}))GLOBAL_UNIT_ASSIGNED_CONTEXT((${mm},${rd},${sr}))REPRESENTATION_CONTEXT('',''))`);
-const rp=id(`ADVANCED_BREP_SHAPE_REPRESENTATION('${name}',(${ax([0,0,0],[0,0,1],[1,0,0])},${o}),${cx})`),ac=id(`APPLICATION_CONTEXT('automotive design')`);id(`APPLICATION_PROTOCOL_DEFINITION('international standard','automotive_design',2000,${ac})`);const pr=id(`PRODUCT('${name}','${name}','',(${id(`PRODUCT_CONTEXT('',${ac},'mechanical')`)}))`),pd=id(`PRODUCT_DEFINITION('design','',${id(`PRODUCT_DEFINITION_FORMATION('','',${pr})`)},${id(`PRODUCT_DEFINITION_CONTEXT('part definition',${ac},'design')`)})`);id(`SHAPE_DEFINITION_REPRESENTATION(${id(`PRODUCT_DEFINITION_SHAPE('','',${pd})`)},${rp})`);
+ sf=id(`B_SPLINE_SURFACE_WITH_KNOTS('',${g},${g},(${rows.join(',')}),.UNSPECIFIED.,.F.,.F.,.F.,(${g+1},${g+1}),(${g+1},${g+1}),(0.,1.),(0.,1.),.UNSPECIFIED.)`)}else if(S.t==='wrap'){ss=S.sg>0?'.T.':'.F.';const g=S.g,gu=g+2,h=1.12,bin=(a,b)=>{let r=1;for(let i=0;i<b;i++)r=r*(a-i)/(i+1);return r};
+ // numerators and weight as plain polynomials in (u,w), then Bernstein: x=f(1-t^2), y=2tf, weight=1+t^2, t=T*u
+ const zero=()=>Array.from({length:gu+1},()=>Array(g+1).fill(0)),f0=zero();let k=0;for(let i=0;i<=g;i++)for(let j=0;i+j<=g;j++)f0[i][j]=S.C[k++];const X=zero(),Y=zero(),Z=zero(),W=zero(),T2=S.T*S.T;for(let i=0;i<=g;i++)for(let j=0;j<=g;j++){X[i][j]+=f0[i][j];X[i+2][j]-=T2*f0[i][j];if(i+1<=gu)Y[i+1][j]+=2*S.T*f0[i][j]}W[0][0]=1;W[2][0]=T2;Z[0][1]=S.H;Z[2][1]=S.H*T2;
+ const mat=d=>{const sh=Array.from({length:d+1},(_,i)=>Array.from({length:d+1},(_,q)=>q<=i?bin(i,q)*(-h)**(i-q)*(2*h)**q:0)),tb=Array.from({length:d+1},(_,q)=>Array.from({length:d+1},(_,I)=>I>=q?bin(I,q)/bin(d,q):0));return sh.map(r=>Array.from({length:d+1},(_,I)=>r.reduce((s,x,q)=>s+x*tb[q][I],0)))},Mu=mat(gu),Mw=mat(g),bz=A=>Array.from({length:gu+1},(_,I)=>Array.from({length:g+1},(_,J)=>{let z=0;for(let i=0;i<=gu;i++)for(let j=0;j<=g;j++)if(A[i][j])z+=A[i][j]*Mu[i][I]*Mw[j][J];return z})),bx=bz(X),by=bz(Y),bZ=bz(Z),bw=bz(W);
+ const rows=bx.map((r,I)=>'('+r.map((_,J)=>{const w=bw[I][J];return pt(add(add(add(S.c,S.e1,bx[I][J]/w),S.e2,by[I][J]/w),S.a,bZ[I][J]/w))}).join(',')+')'),wr=bw.map(r=>'('+r.map(R).join(',')+')');
+ sf=id(`(BOUNDED_SURFACE()B_SPLINE_SURFACE(${gu},${g},(${rows.join(',')}),.UNSPECIFIED.,.F.,.F.,.F.)B_SPLINE_SURFACE_WITH_KNOTS((${gu+1},${gu+1}),(${g+1},${g+1}),(0.,1.),(0.,1.),.UNSPECIFIED.)GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_SURFACE((${wr.join(',')}))REPRESENTATION_ITEM('')SURFACE())`)}else{ss=S.sg>0?'.T.':'.F.';if(S.t==='cyl')sf=id(`CYLINDRICAL_SURFACE('',${ax(S.c,S.a,seam(f,S.a,S.c))},${R(S.r)})`);if(S.t==='sph'){let mm=[0,0,0];for(const l of f.loops)for(const q of l)for(const p of M.E[q[0]].P)mm=add(mm,norm(sub(p,S.c)));const z=len(mm)>1e-6?perp(norm(mm)):[0,0,1];sf=id(`SPHERICAL_SURFACE('',${ax(S.c,z,len(mm)>1e-6?mm.map(x=>-x):undefined)},${R(S.r)})`)}if(S.t==='tor')sf=id(`TOROIDAL_SURFACE('',${ax(S.c,S.a)},${R(S.R)},${R(S.r)})`);if(S.t==='cone')sf=id(`CONICAL_SURFACE('',${ax(S.c,S.k>0?S.a:S.a.map(x=>-x),seam(f,S.a,S.c))},${R(S.r)},${R(Math.atan(Math.abs(S.k)))})`)}
+ const lp=f.loops.map((l,i)=>id(`FACE_BOUND('',${id(`EDGE_LOOP('',(${l.map(([e,s,k])=>id(`ORIENTED_EDGE('',*,*,${k!==undefined?ed(e)[k]:ed(e)},${s>0?'.T.':'.F.'})`)).join(',')}))`)},.T.)`));return id(`ADVANCED_FACE('r${f.r}',(${lp.join(',')}),${sf},${ss})`)});
+const o=only?id(`SHELL_BASED_SURFACE_MODEL('${name}',(${id(`OPEN_SHELL('',(${ff.join(',')}))`)}))`):id(`MANIFOLD_SOLID_BREP('${name}',${id(`CLOSED_SHELL('',(${ff.join(',')}))`)})`);const mm=id(`(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.))`),rd=id(`(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.))`),sr=id(`(NAMED_UNIT(*)SI_UNIT($,.STERADIAN.)SOLID_ANGLE_UNIT())`),un=id(`UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-03),${mm},'distance_accuracy_value','')`),cx=id(`(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((${un}))GLOBAL_UNIT_ASSIGNED_CONTEXT((${mm},${rd},${sr}))REPRESENTATION_CONTEXT('',''))`);
+const rp=id(`${only?'MANIFOLD_SURFACE_SHAPE_REPRESENTATION':'ADVANCED_BREP_SHAPE_REPRESENTATION'}('${name}',(${ax([0,0,0],[0,0,1],[1,0,0])},${o}),${cx})`),ac=id(`APPLICATION_CONTEXT('automotive design')`);id(`APPLICATION_PROTOCOL_DEFINITION('international standard','automotive_design',2000,${ac})`);const pr=id(`PRODUCT('${name}','${name}','',(${id(`PRODUCT_CONTEXT('',${ac},'mechanical')`)}))`),pd=id(`PRODUCT_DEFINITION('design','',${id(`PRODUCT_DEFINITION_FORMATION('','',${pr})`)},${id(`PRODUCT_DEFINITION_CONTEXT('part definition',${ac},'design')`)})`);id(`SHAPE_DEFINITION_REPRESENTATION(${id(`PRODUCT_DEFINITION_SHAPE('','',${pd})`)},${rp})`);
 return`ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('Curved faces rebuilt from mesh'),'2;1');\nFILE_NAME('${name}.step','',(''),(''),'','Stepper','');\nFILE_SCHEMA(('AUTOMOTIVE_DESIGN { 1 0 10303 214 1 1 1 1 }'));\nENDSEC;\nDATA;\n${out.join('\n')}\nENDSEC;\nEND-ISO-10303-21;\n`};
 })();
+// Merge stage: runs on a solid that already checked out. Neighbouring pieces that flow into each other become one face
+// wherever a single smooth surface still follows the mesh. Every merge remembers its two halves, so it can be undone.
+const CurvedMerge=(mesh,M,tol,o)=>{o=o||{};const CF=CurveFaces,{dot,sub,add,cross,len,norm,perp}=CF.vec,G=CF.topo(mesh),{F,adj,ar,n:fn}=G,T=mesh.tris;
+ const vp=[];for(let v=0;v<mesh.verts.length/3;v++)vp.push(G.P(v));let tot=0;for(let f=0;f<F;f++)tot+=ar[f];
+ const ctr=f=>[0,1,2].map(j=>(vp[T[f*3]][j]+vp[T[f*3+1]][j]+vp[T[f*3+2]][j])/3),C=[];for(let f=0;f<F;f++)C.push(ctr(f));
+ const ln=(f,k)=>len(sub(vp[T[f*3+k]],vp[T[f*3+(k+1)%3]])),ht=new Float64Array(F);for(let f=0;f<F;f++)ht[f]=2*ar[f]/Math.max(ln(f,0),ln(f,1),ln(f,2));
+ const PT=tol*(o.pt||1.35),BW=o.bw||0,ptsOf=fs=>{const s=new Set();for(const f of fs)for(let k=0;k<3;k++)s.add(T[f*3+k]);return[...s].map(v=>vp[v])};
+ const node=new Map(),reg=Int32Array.from(M.reg);let next=0;for(const f of M.faces){node.set(f.r,{S:f.S0||f.S,fs:[],a:0,v:0,kids:null});next=Math.max(next,f.r+1)}for(let f=0;f<F;f++){const q=node.get(reg[f]);q.fs.push(f);q.a+=ar[f]}
+ const wide=(S,fs)=>{if(S.t==='plane')return 0;const N=[],st=Math.max(1,Math.floor(fs.length/60));for(let i=0;i<fs.length;i+=st)N.push(CF.nrm(S,C[fs[i]]));let lo=1;for(let i=0;i<N.length;i++)for(let j=i+1;j<N.length;j++)lo=Math.min(lo,dot(N[i],N[j]));return Math.acos(Math.max(-1,lo))};
+ // faces worth keeping exactly as they are: real flats, and rounds that turn far enough to be a fillet, bore or shaft in their own right
+ const flatA=Math.max(8*tol/.08,Math.min(25,tot*2e-4)),rndA=Math.max(4*tol/.08,Math.min(12,tot*1e-4));
+ for(const q of node.values())q.keep=!q.S.facet&&q.S.t!=='poly'&&q.S.t!=='wrap'&&(q.S.t==='plane'?q.a>flatA:q.a>rndA&&wide(q.S,q.fs)>.95);
+ // earlier merges stay in the history, so they can still be undone
+ if(o.prev)for(const[r,q]of o.prev.node){next=Math.max(next,r+1);const z=node.get(r);if(z){z.kids=q.kids;z.run=q.run}else node.set(r,q)}
+ // does this surface follow all these triangles?
+ const good=(X,P,fs,lim,cs)=>{for(const p of P)if(!(Math.abs(CF.dist(X,p))<=lim))return false;for(const f of fs){if(!(Math.abs(CF.dist(X,C[f]))<=Math.max(.25*tol/.08,lim)))return false;if(ht[f]>2.5*tol&&dot(CF.nrm(X,C[f]),fn[f])*X.sg<cs)return false}return true};
+ const pick=(P,n)=>{if(P.length<=n)return P;const r=[];for(let i=0;i<n;i++)r.push(P[Math.floor(i*P.length/n)]);return r};
+ const fit=(fs,parts,rimP)=>{const P=ptsOf(fs);if(P.length<4)return null;let nn=[0,0,0],A=0;const m3=[[0,0,0],[0,0,0],[0,0,0]];for(const f of fs){nn=add(nn,fn[f],ar[f]);A+=ar[f];for(let i=0;i<3;i++)for(let j=0;j<3;j++)m3[i][j]+=ar[f]*fn[f][i]*fn[f][j]}
+  // an exact shape first
+  {const X=CF.fitPlane(P);X.sg=1;if(dot(X.n,nn)<0){X.n=X.n.map(x=>-x);X.d=-X.d}if(good(X,P,fs,PT,.9))return X}
+  for(const S of parts)if((S.t==='cyl'||S.t==='cone'||S.t==='sph')&&P.length>8){const X=CF.lm(S,P,10);if(!X||!(X.r>4*tol&&X.r<150)||Math.abs(X.k||0)>2.2)continue;X.sg=S.sg;if(good(X,P,fs,PT,.85))return X}
+  const Q=pick(P,350),W=Q.map(()=>1);if(BW){const inn=new Set(fs),rim=new Set();for(const f of fs)for(let k=0;k<3;k++)if(!inn.has(adj[f*3+k])){rim.add(T[f*3+k]);rim.add(T[f*3+(k+1)%3])}for(const v of pick([...rim],200)){Q.push(vp[v]);W.push(BW)}}if(rimP)for(const p of pick(rimP,300)){Q.push(p);W.push(4)}const fq=pick(fs,350);for(const f of fq){Q.push(C[f]);W.push(.05)}
+  const big=fs.filter(f=>ht[f]>2.5*tol),m0=norm(nn);
+  if(len(nn)>.5*A&&!big.some(f=>dot(fn[f],m0)<.42))for(const g of[2,3,4,5,6]){if(P.length<(g+1)*(g+2)/2*1.1&&g>2)break;const X=CF.fitPoly(Q,W,m0,g);if(X&&good(X,P,fs,PT,.85))return X}
+  // round something: measure outwards from an axis
+  const ax=[CF.eig(m3).v[0]];for(const S of parts)if(S.a&&!ax.some(a=>Math.abs(dot(a,S.a))>.9995))ax.push(S.a);for(const a of o.axes||[])if(!ax.some(b=>Math.abs(dot(a,b))>.9995))ax.push(a);
+  for(const a of ax.slice(0,6))for(const g of[3,5,7]){if(P.length<(g+1)*(g+2)/2*1.1)break;const X=CF.fitWrap(Q,W,fq.map(f=>[C[f],fn[f],ar[f]]),a,g);if(!X)break;if(good(X,P,fs,PT,.85))return X}
+  return null};
+ const nbs=()=>{const nb=new Map();for(let f=0;f<F;f++)for(let k=0;k<3;k++){const g=adj[f*3+k];if(g<0||reg[g]<=reg[f])continue;const key=reg[f]+','+reg[g];let e=nb.get(key);if(!e)nb.set(key,e=[0,0]);const l=ln(f,k);e[0]+=l;
+   const A=node.get(reg[f]),B=node.get(reg[g]),p=vp[T[f*3+k]],q=vp[T[f*3+(k+1)%3]],m=[0,1,2].map(i=>(p[i]+q[i])/2),nx=(N,x)=>N.S.facet?fn[x]:CF.nrm(N.S,m).map(y=>y*N.S.sg);
+   const thin=(A.S.facet&&ht[f]<2*tol)||(B.S.facet&&ht[g]<2*tol);if(dot(nx(A,f),nx(B,g))>(thin?.3:A.S.facet||B.S.facet?.86:.92))e[1]+=l}return nb};
+ // a fillet that runs round a bend comes out of the recogniser as a row of short fillets, each turned a little from the last: those belong together
+ const kin=(A,B)=>A.S.a&&B.S.a&&A.S.t!=='wrap'&&B.S.t!=='wrap'&&A.S.sg===B.S.sg&&Math.max(A.S.r,B.S.r)<1.6*Math.min(A.S.r,B.S.r)&&(d=>d>.82&&d<.9998)(Math.abs(dot(A.S.a,B.S.a)));
+ // a narrow flat that lies on the round face next to it all along is a strip of that round face. Left alone it pinches the round face into a tube that touches itself
+ const lies=(A,B)=>{const[p,r]=A.S.t==='plane'?[A,B]:[B,A];if(p.S.t!=='plane'||!(r.S.t==='cyl'||r.S.t==='cone')||p.a>.12*r.a)return false;if(p.on===undefined)p.on=new Map();if(!p.on.has(r.S))p.on.set(r.S,good(r.S,ptsOf(p.fs),p.fs,p.a<.03*r.a?1.7*tol:PT,.8));return p.on.get(r.S)};
+ // more of the same row, or a scrap wedged into it
+ const chain=(A,B)=>{const K=A.keep?A:B,q=A.keep?B:A;return q.run&&K.S.t!=='plane'&&K.a<1.5*q.a};
+ const failed=new Set(o.failed||[]),sigK=(a,b)=>{const m=x=>{let k=1e9;for(const f of node.get(x).fs)if(f<k)k=f;return k+':'+node.get(x).fs.length};const p=m(a),q=m(b);return p<q?p+'|'+q:q+'|'+p};let made=0;const join=(a,b,X,keep)=>{const A=node.get(a),B=node.get(b),id=next++,q={S:X,fs:A.fs.concat(B.fs),a:A.a+B.a,kids:[a,b],keep};node.set(id,q);A.up=B.up=id;for(const f of q.fs)reg[f]=id;made++;return id};
+ // hairline faces: give each to the neighbour whose surface it comes closest to
+ if(o.slivers){for(let it=0;it<4;it++){const per=new Map(),sh=new Map();for(let f=0;f<F;f++)for(let k=0;k<3;k++){const g=adj[f*3+k];if(g<0||reg[g]===reg[f])continue;const l=ln(f,k),r=reg[f];per.set(r,(per.get(r)||0)+l);if(!sh.has(r))sh.set(r,new Map());sh.get(r).set(reg[g],(sh.get(r).get(reg[g])||0)+l)}
+   let c=0;const L=[...per].map(([r,p])=>[2*node.get(r).a/p,r]).filter(x=>x[0]<4*tol).sort((a,b)=>a[0]-b[0]);const used=new Set();for(const[w,r]of L){if(used.has(r))continue;const q=node.get(r);let bs=null;for(const[x,l]of sh.get(r)){const N=node.get(x);if(used.has(x)||N.a<q.a||l<.12*per.get(r))continue;const P=ptsOf(q.fs);let d=0;if(N.S.facet){const X=CF.fitPlane(ptsOf(N.fs));for(const p of P)d=Math.max(d,Math.abs(CF.dist(X,p)))}else for(const p of P)d=Math.max(d,Math.abs(CF.dist(N.S,p)));/* a flat only takes what truly lies on it; a curved face can bend a little to take the rest */const fl=N.S.t==='plane';if(!(d<(fl?.7:3)*tol))continue;const s=d-l/per.get(r)*.6*tol+(N.S.facet?tol:0);if(!bs||s<bs[0])bs=[s,x]}
+     if(!bs||(o.no&&o.no.has(sigK(r,bs[1]))))continue;const N=node.get(bs[1]);join(r,bs[1],N.S,N.keep);used.add(r);used.add(bs[1]);c++}if(!c)break}}
+ const t0=Date.now();for(let it=0;!o.slivers&&it<40&&Date.now()-t0<(o.ms||6e4);it++){const L=[...nbs()].filter(x=>x[1][1]>.7*x[1][0]&&!failed.has(x[0])).map(([k,e])=>{const[a,b]=k.split(',').map(Number),A=node.get(a),B=node.get(b);return{k,a,b,A,B,s:e[1]/Math.sqrt(Math.min(A.a,B.a)+1e-6)+e[1]*.05}}).filter(x=>!(x.A.keep&&x.B.keep)||kin(x.A,x.B)||lies(x.A,x.B)).sort((x,y)=>y.s-x.s);
+  const used=new Set();let c=0;for(const x of L){if(used.has(x.a)||used.has(x.b))continue;const{A,B}=x;let X=null,keep=false;
+   if(o.no&&o.no.has(sigK(x.a,x.b))){failed.add(x.k);continue}
+   if(A.keep&&B.keep&&lies(A,B)){X=(A.S.t==='plane'?B:A).S;keep=true}
+   else if((A.keep||B.keep)&&!(A.keep&&B.keep)&&!chain(A,B)){const K=A.keep?A:B,q=A.keep?B:A;if(q.a<.12*K.a&&good(K.S,ptsOf(q.fs),q.fs,K.S.t!=='plane'&&q.a<.03*K.a?1.7*tol:PT,.8)){X=K.S;keep=true}}else{const K=A.a>B.a?A:B,q=K===A?B:A;/* a scrap lying on a much larger smooth face */if((o.pt||1.35)>1.2&&q.a<.08*K.a&&!K.S.facet&&good(K.S,ptsOf(q.fs),q.fs,1.6*tol,.7))X=K.S;else X=fit(A.fs.concat(B.fs),[A,B].sort((p,q)=>q.a-p.a).map(q=>q.S))}
+   if(!X){failed.add(x.k);continue}join(x.a,x.b,X,keep);{const q=node.get(next-1);q.run=!keep&&(A.keep||B.keep||A.run||B.run)}used.add(x.a);used.add(x.b);c++}if(!c)break}
+ const top=()=>{const s=new Set(reg);return s};
+ return{reg,node,made,count:()=>top().size,S:()=>{const S=[];for(const[r,q]of node)S[r]=q.S;for(let i=0;i<S.length;i++)if(!S[i])S[i]={t:'plane',n:[0,0,1],d:0,sg:1};return S},
+  // fit a merged face again, this time to the edges it really shares with its neighbours
+  refit:(r,rim)=>{const q=node.get(r);if(!q||!q.kids||(q.S.t!=='poly'&&q.S.t!=='wrap'))return 0;const X=fit(q.fs,[],rim);if(!X||(X.t!=='poly'&&X.t!=='wrap'))return 0;const e=S=>Math.max(...rim.map(p=>Math.abs(CF.dist(S,p))));if(!(e(X)<.85*e(q.S)))return 0;q.S=X;return 1},
+  // take a merge apart again, one level or more
+  split:(r,deep=1)=>{const q=node.get(r);if(!q||!q.kids)return 0;if(o.no)o.no.add(sigK(q.kids[0],q.kids[1]));for(const k of q.kids){for(const f of node.get(k).fs)reg[f]=k;if(deep>1)module_split(k,deep-1)}return 1;function module_split(k,d){const z=node.get(k);if(!z.kids)return;for(const j of z.kids){for(const f of node.get(j).fs)reg[f]=j;if(d>1)module_split(j,d-1)}}}}};
+// Square up: designed parts are full of exact relations (parallel, square, level, tangent) that a fit only gets nearly right.
+// CAD programs choke on "nearly". Wherever the mesh allows it within the fit, make the relation exact.
+const CurvedSquare=(mesh,M,tol)=>{const CF=CurveFaces,{dot,sub,add,cross,len,norm,perp}=CF.vec,T=mesh.tris,vp=v=>[mesh.verts[v*3],mesh.verts[v*3+1],mesh.verts[v*3+2]],D=Math.PI/180;
+ const R=new Map();for(const f of M.faces)R.set(f.r,{r:f.r,S:f.S0||f.S,a:f.area,vs:new Set(),nb:new Map(),facet:f.S.facet});for(let f=0;f<M.reg.length;f++){const q=R.get(M.reg[f]);for(let k=0;k<3;k++)q.vs.add(T[f*3+k])}
+ for(const q of R.values())q.P=[...q.vs].map(vp);const worst=(S,P)=>{let m=0;for(const p of P){const d=Math.abs(CF.dist(S,p));if(!(d<=m))m=d}return m};
+ // who rolls smoothly onto whom, and for how long
+ for(const e of M.E){if(e.dead)continue;const A=R.get(e.a),B=R.get(e.b);if(!A||!B||A.facet||B.facet)continue;for(let i=0;i+1<e.P.length;i++){const m=e.P[i].map((x,j)=>(x+e.P[i+1][j])/2),l=len(sub(e.P[i+1],e.P[i])),c=dot(CF.nrm(A.S,m),CF.nrm(B.S,m))*A.S.sg*B.S.sg;for(const[x,y]of[[A,B],[B,A]]){const z=x.nb.get(y)||[0,0];z[0]+=l;if(c>.93)z[1]+=l;x.nb.set(y,z)}}}
+ const out=new Map(),stat={par:0,perp:0,level:0,tan2:0,tan1:0,axis:0,tried:0};const lim=q=>Math.max(1.25*tol,Math.min(worst(q.S,q.P)*1.1,1.8*tol)),put=(q,S)=>{S.sq=1;q.S=S;out.set(q.r,S)};
+ // flats, largest first
+ const dirs=[],pl=[...R.values()].filter(q=>q.S.t==='plane'&&!q.facet).sort((a,b)=>b.a-a.a),ang=(a,b)=>Math.acos(Math.min(1,Math.abs(dot(a,b))));
+ for(const q of pl){const n0=q.S.n,L=lim(q),cand=[];for(const d of dirs)if(ang(n0,d.n)<.8*D)cand.push([ang(n0,d.n),d.n,'par']);
+  const pp=dirs.filter(d=>Math.abs(ang(n0,d.n)-Math.PI/2)<.8*D);cand.sort((a,b)=>a[0]-b[0]);const c2=[];for(let i=0;i<Math.min(pp.length,14);i++)for(let j=i+1;j<Math.min(pp.length,14);j++){const c=cross(pp[i].n,pp[j].n);if(len(c)<.2)continue;const n=norm(c);if(ang(n0,n)<.8*D)c2.push([ang(n0,n)-(q.nb.has(pp[i].q)?.1*D:0)-(q.nb.has(pp[j].q)?.1*D:0),n,'perp'])}c2.sort((a,b)=>a[0]-b[0]);cand.push(...c2.slice(0,6));
+  for(const d of pp.slice().sort((a,b)=>(q.nb.has(b.q)?1:0)-(q.nb.has(a.q)?1:0)).slice(0,8)){const n=norm(add(n0,d.n,-dot(n0,d.n)));cand.push([0,n,'perp'])}
+  let S=null;for(const[,n1,k]of cand){const n=dot(n1,n0)<0?n1.map(x=>-x):n1;let lo=1e9,hi=-1e9;for(const p of q.P){const x=dot(p,n);lo=Math.min(lo,x);hi=Math.max(hi,x)}if((hi-lo)/2>L)continue;let d=(lo+hi)/2;let av=0;for(const p of q.P)av+=dot(p,n)/q.P.length;if(Math.max(hi-av,av-lo)<=L)d=av;S={...q.S,n:n.slice(),d};delete S.org;delete S.w;stat[k]++;
+    if(k==='par')for(const o of pl){if(o===q)break;const s=dot(o.S.n,n);if(Math.abs(s)<1-1e-12)continue;const d2=o.S.d*Math.sign(s);if(Math.abs(d2-d)<tol&&Math.max(hi-d2,d2-lo)<=L){S.d=d2;stat.level++;break}}break}
+  put(q,S||{...q.S});if(!dirs.some(d=>ang(d.n,q.S.n)<1e-9))dirs.push({n:q.S.n,q})}
+ // small least-squares solver on a handful of numbers
+ const gn=(x,mk,P)=>{const Q=P.length>200?P.filter((_,i)=>i%Math.ceil(P.length/200)===0):P;let S=mk(x);const cost=S=>{let c=0;for(const p of Q)c+=CF.dist(S,p)**2;return c};let c0=cost(S);if(!isFinite(c0))return null;let lam=1e-3;for(let it=0;it<25;it++){const n=x.length,r=Q.map(p=>CF.dist(S,p)),J=x.map((_,i)=>{const h=1e-5,y=x.slice();y[i]+=h;const Z=mk(y);return Q.map((p,k)=>(CF.dist(Z,p)-r[k])/h)}),A=J.map((a,i)=>J.map((b,j)=>{let s=0;for(let k=0;k<Q.length;k++)s+=a[k]*b[k];return s*(i===j?1+lam:1)+(i===j?1e-12:0)})),g=J.map(a=>{let s=0;for(let k=0;k<Q.length;k++)s-=a[k]*r[k];return s}),dx=CF.solve(A,g);if(!dx)break;const y=x.map((v,i)=>v+dx[i]),Z=mk(y),c=cost(Z);if(c<c0){const st=c0-c;x=y;S=Z;c0=c;lam*=.3;if(st<1e-12)break}else{lam*=8;if(lam>1e6)break}}return S};
+ const cyl=[...R.values()].filter(q=>q.S.t==='cyl'&&!q.facet).sort((a,b)=>b.a-a.a);
+ for(const q of cyl){const S=q.S,L=lim(q),sg=S.sg,tp=[...q.nb].filter(([o,z])=>o.S.t==='plane'&&!o.facet&&z[1]>.6*z[0]&&z[1]>.15*Math.min(8,Math.sqrt(q.a))&&Math.abs(dot(o.S.n,S.a))<.08).sort((a,b)=>b[1][1]-a[1][1]).map(x=>x[0]);const nO=o=>o.S.n.map(x=>x*o.S.sg),dO=o=>o.S.d*o.S.sg,mk=(a,c,r)=>({t:'cyl',a,c,r,sg});let W=null;const take=(Z,k)=>{if(!Z||!(Z.r>2*tol)||Z.r>400||W)return;stat.tried++;if(worst(Z,q.P)<=L){let g=0;for(const p of q.P)g+=dot(CF.nrm(Z,p),CF.nrm(S,p));if(g>.9*q.P.length){W=Z;stat[k]++}}};
+  for(let i=0;i<tp.length&&!W;i++)for(let j=i+1;j<tp.length&&!W;j++){const n1=nO(tp[i]),n2=nO(tp[j]),c=cross(n1,n2);if(len(c)<.05)continue;const a=norm(c),h=dot(S.c,a),k=dot(n1,n2),D2=1-k*k;take(gn([S.r],x=>{const r=x[0],b1=dO(tp[i])-sg*r,b2=dO(tp[j])-sg*r;return mk(a,add(add(a.map(v=>v*h),n1,(b1-k*b2)/D2),n2,(b2-k*b1)/D2),r)},q.P),'tan2')}
+  for(let i=0;i<tp.length&&!W;i++){const n=nO(tp[i]),d=dO(tp[i]),a0=norm(add(S.a,n,-dot(S.a,n))),h=dot(S.c,a0);const go=a=>{const u=cross(n,a),hh=dot(S.c,a);return gn([S.r,dot(S.c,u)],x=>mk(a,add(add(a.map(v=>v*hh),n,d-sg*x[0]),u,x[1]),x[0]),q.P)};
+   for(const o of dirs){const c=cross(n,o.n);if(len(c)<.05)continue;const a=norm(c);if(ang(a,a0)<.6*D){take(go(a),'tan1');if(W)break}}if(!W)for(const o of dirs)if(Math.abs(dot(o.n,n))<1e-9&&ang(o.n,a0)<.6*D){take(go(o.n),'tan1');if(W)break}
+   if(!W){const u0=cross(n,a0);take(gn([S.r,dot(S.c,u0),0],x=>{const a=norm(add(a0,u0,x[2])),u=cross(n,a);const c=add(add(a0.map(v=>v*h),u0,x[1]),n,d-sg*x[0]);return mk(a,c,x[0])},q.P),'tan1')}}
+  if(!W)for(const o of dirs)if(ang(o.n,S.a)<.6*D){const a=o.n,e=perp(a),f=cross(a,e),h=dot(S.c,a);take(gn([S.r,dot(S.c,e),dot(S.c,f)],x=>mk(a,add(add(a.map(v=>v*h),e,x[1]),f,x[2]),x[0]),q.P),'axis');if(W)break}
+  if(W)put(q,W)}
+ stat.flats=pl.length;stat.cyls=cyl.length;return{out,stat}};
+// Settle: small and freeform faces are fitted once more, now to the edges they really share, so that edges lie on their faces.
+const CurvedOff=(M)=>{const CF=CurveFaces,A={};for(const f of M.faces)A[f.r]=f.S;const out={n:0,bad:0,max:0,by:new Map(),pts:new Map()};for(const e of M.E){if(e.dead||!A[e.a]||!A[e.b])continue;const Q=e.kind==='spl'&&e.P.length>2?curvedSpline.along(e.P,2):e.P.length===2?[0,.25,.5,.75,1].map(t=>e.P[0].map((x,i)=>x+(e.P[1][i]-x)*t)):e.P;let g=0;for(const r of[e.a,e.b]){let q=0;for(const p of Q)q=Math.max(q,Math.abs(CF.dist(A[r],p)));g=Math.max(g,q);out.by.set(r,Math.max(out.by.get(r)||0,q));if(!out.pts.has(r))out.pts.set(r,[]);out.pts.get(r).push(...Q)}out.n++;if(g>.02)out.bad++;out.max=Math.max(out.max,g)}return out};
+const CurvedSettle=(mesh,M,tol,sq)=>{const CF=CurveFaces,{dot,sub,add,cross,len,norm}=CF.vec,G=CF.topo(mesh),{F,ar,n:fn}=G,T=mesh.tris,vp=[];for(let v=0;v<mesh.verts.length/3;v++)vp.push(G.P(v));let tot=0;for(let f=0;f<F;f++)tot+=ar[f];
+ const reg=Int32Array.from(M.reg),node=new Map();for(const f of M.faces)node.set(f.r,{S:f.S0,fs:[],a:f.area,kids:null});for(let f=0;f<F;f++)node.get(reg[f]).fs.push(f);
+ const C=f=>[0,1,2].map(j=>(vp[T[f*3]][j]+vp[T[f*3+1]][j]+vp[T[f*3+2]][j])/3),pick=(P,n)=>{if(P.length<=n)return P;const r=[];for(let i=0;i<n;i++)r.push(P[Math.floor(i*P.length/n)]);return r},worst=(X,P)=>{let m=0;for(const p of P){const d=Math.abs(CF.dist(X,p));if(!(d<=m))m=d}return m};
+ if(sq)for(const[r,S]of sq.out){const q=node.get(r);q.old=q.S;q.kids=[];q.S=S}
+ const o={reg,node,made:sq?sq.out.size:0,S:()=>{const S=[];for(const[r,q]of node)S[r]=q.S;for(let i=0;i<S.length;i++)if(!S[i])S[i]={t:'plane',n:[0,0,1],d:0,sg:1};return S},refit:()=>0,
+  split:r=>{const q=node.get(r);if(!q||!q.kids)return 0;q.S=q.old;q.kids=null;return 1},
+  // one round of refitting against the edges of this model
+  step:M=>{const off=CurvedOff(M);let c=0;for(const f of M.faces){const q=node.get(f.r),X=q.S,e0=off.by.get(f.r)||0;if(X.facet||X.sq||e0<.012||q.no)continue;const free=X.t==='poly'||X.t==='wrap',a=q.a/tot;if(!free&&a>.004)continue;
+    const s=new Set();for(const x of q.fs)for(let k=0;k<3;k++)s.add(T[x*3+k]);const P=[...s].map(v=>vp[v]),R=off.pts.get(f.r),dev=worst(X,P),lim=Math.max(1.7*tol,Math.min(dev*1.05,2*tol));let nn=[0,0,0],A=0;const N=[];for(const x of q.fs){nn=add(nn,fn[x],ar[x]);A+=ar[x]}
+    const okN=Y=>{let g=0;for(const x of q.fs)g+=ar[x]*dot(CF.nrm(Y,C(x)),fn[x])*Y.sg;return g>.93*A},cand=[];const Q=pick(P,400),r=pick(R,500),W=Q.map(()=>.3).concat(r.map(()=>5)),QR=Q.concat(r);
+    if(X.t==='cyl'||X.t==='cone'||X.t==='sph'){const Y=CF.lm(X,pick(P,110).concat(pick(R,130)),15);if(Y&&Y.r>2*tol&&Y.r<300)cand.push({...Y,sg:X.sg})}
+    let done=null;const take=(Y,g)=>{const e=worst(Y,R);if(e<g*e0&&worst(Y,P)<=lim&&okN(Y)&&(!done||e<done[1]*.8))done=[Y,e]};for(const Y of cand)take(Y,.7);
+    if((free||a<(X.t==='plane'?.00015:.0003))&&(!done||done[1]>.012)){if(len(nn)>.5*A&&X.t!=='wrap'){const m=norm(nn),z=q.fs.every(x=>dot(fn[x],m)>.35||ar[x]<tol);if(z)for(const g of[1,2,3,4,5,6,7,8]){if(QR.length<(g+1)*(g+2)/2*1.3)break;const Y=CF.fitPoly(QR,W,m,g);if(Y)take(Y,.85);if(done&&done[1]<.006)break}}
+     else if(X.t==='wrap')for(const g of[3,5,6,7,8,9]){const Y=CF.fitWrap(QR,W,pick(q.fs,300).map(x=>[C(x),fn[x],ar[x]]),X.a,g);if(Y)take(Y,.85);if(done&&done[1]<.006)break}}
+    if(!done)continue;const Y=done[0];if(!q.kids){q.old=q.S;q.kids=[]}q.S=Y;c++;o.made++}return c}};return o};
+// Make exact: CAD programs want every edge to lie on both its faces to about a thousandth of a millimetre, or later cuts and extrudes fail.
+// Large true shapes stay as they are and edges are computed on them. A smaller face that cannot meet all its edges is rebuilt as one smooth surface through them.
+const SplineSurf=(()=>{const{dot,sub,add,cross,len,norm,perp}=CurveFaces.vec;
+ const clampK=B=>[0,0,0,...B,1,1,1],uni=n=>Array.from({length:n+1},(_,i)=>i/n);
+ // the four cubic basis values (and slopes) at x in [0,1] over n equal stretches
+ const bas=(K,n,x)=>{let lo=0,hi=n;while(hi-lo>1){const m=(lo+hi)>>1;if(K[m+3]<=x)lo=m;else hi=m}const s=lo;const k=s+3,N=[1,0,0,0],l=[],r=[];let N2=null;for(let j=1;j<=3;j++){l[j]=x-K[k+1-j];r[j]=K[k+j]-x;let sv=0;if(j===3)N2=N.slice(0,3);for(let q=0;q<j;q++){const t=N[q]/(r[q+1]+l[j-q]);N[q]=sv+r[q+1]*t;sv=l[j-q]*t}N[j]=sv}
+  const D=[0,0,0,0];for(let i=0;i<4;i++){const j=k-3+i;let d=0;if(i>0)d+=3*N2[i-1]/((K[j+3]-K[j])||1);if(i<3)d-=3*N2[i]/((K[j+4]-K[j+1])||1);D[i]=d}return[s,N,D]};
+ const toC=(S,p)=>{if(S.ch==='plane'){const v=sub(p,S.o);return[dot(v,S.e1),dot(v,S.e2),dot(v,S.n)]}const v=sub(p,S.c),x=dot(v,S.e1),y=dot(v,S.e2),q=Math.sqrt(x*x+y*y)||1e-9;return[y/Math.max(1e-3*q,q+x),dot(v,S.a),q]};
+ const ev=(S,u,w)=>{const x=(u-S.u0)/(S.u1-S.u0),y=(w-S.w0)/(S.w1-S.w0),[a,N,D]=bas(S.KU,S.nu,Math.max(0,Math.min(1,x))),[b,Q,R]=bas(S.KW,S.nw,Math.max(0,Math.min(1,y)));let f=0,fu=0,fw=0;const m=S.nw+3;for(let i=0;i<4;i++)for(let j=0;j<4;j++){const c=S.C[(a+i)*m+b+j];f+=c*N[i]*Q[j];fu+=c*D[i]*Q[j];fw+=c*N[i]*R[j]}return[f,fu/(S.u1-S.u0),fw/(S.w1-S.w0)]};
+ const dn=(S,p)=>{const[u,w,h]=toC(S,p),[f,fu,fw]=ev(S,u,w);if(S.ch==='plane'){const l=1/Math.sqrt(1+fu*fu+fw*fw);return[(h-f)*l,[0,1,2].map(i=>(S.n[i]-fu*S.e1[i]-fw*S.e2[i])*l)]}
+  const ft=fu*(1+u*u)/2/h,l=1/Math.sqrt(1+ft*ft+fw*fw),v=sub(p,S.c),x=dot(v,S.e1)/h,y=dot(v,S.e2)/h;return[(h-f)*l,[0,1,2].map(i=>(S.e1[i]*(x+ft*y)+S.e2[i]*(y-ft*x)-fw*S.a[i])*l)]};
+ // banded normal equations, solved in place
+ const chol=(A,n,bw,b)=>{for(let j=0;j<n;j++){let s=A[j*bw];for(let k=Math.max(0,j-bw+1);k<j;k++){const x=A[k*bw+j-k];s-=x*x}if(!(s>0))return null;const d=Math.sqrt(s);A[j*bw]=d;for(let i=j+1;i<Math.min(n,j+bw);i++){let t=A[j*bw+i-j];for(let k=Math.max(0,i-bw+1);k<j;k++)t-=A[k*bw+i-k]*A[k*bw+j-k];A[j*bw+i-j]=t/d}}
+  for(let i=0;i<n;i++){let s=b[i];for(let k=Math.max(0,i-bw+1);k<i;k++)s-=A[k*bw+i-k]*b[k];b[i]=s/A[i*bw]}for(let i=n-1;i>=0;i--){let s=b[i];for(let k=i+1;k<Math.min(n,i+bw);k++)s-=A[i*bw+k-i]*b[k];b[i]=s/A[i*bw]}return b};
+ // rim: points it must pass through; inn: [point, weight] it should follow
+ const fit=(fr,rim,inn,goal)=>{const S={t:'bsp',...fr},R=rim.map(p=>toC(S,p)),I=inn.map(([p,w])=>[...toC(S,p),w]);let a=1e9,b=-1e9,c=1e9,d=-1e9;for(const q of[R,I])for(const[u,w]of q){a=Math.min(a,u);b=Math.max(b,u);c=Math.min(c,w);d=Math.max(d,w)}const mu=Math.max(1e-4,.06*(b-a)),mw=Math.max(1e-4,.06*(d-c));S.u0=a-mu;S.u1=b+mu;S.w0=c-mw;S.w1=d+mw;
+  const sc=S.ch==='plane'?1:Math.max(...R.map(q=>q[2]))*1.6,LU=(S.u1-S.u0)*sc,LW=S.w1-S.w0;let best=null;
+  const q0=Math.max(LU,LW)/10;let BU=uni(Math.max(3,Math.min(10,Math.round(LU/q0)))),BW=uni(Math.max(3,Math.min(10,Math.round(LW/q0))));
+  // a calm version first; the detailed one is held to it wherever the edges do not say otherwise, also beyond the outline
+  let calm=null;const hs=R.map(q=>q[2]).concat(I.map(q=>q[2])),h0=Math.min(...hs),h1=Math.max(...hs),hm=.25*(h1-h0)+.02*Math.max(LU,LW);
+  for(let it=-1;it<14;it++){const nu=BU.length-1,nw=BW.length-1;const Z={...S,nu,nw,KU:clampK(BU),KW:clampK(BW)},M=nw+3,n=(nu+3)*M,bw=3*M+4,A=new Float64Array(n*bw),B=new Float64Array(n);
+   const put=(u,w,h,wt)=>{const[s,N]=bas(Z.KU,nu,(u-Z.u0)/(Z.u1-Z.u0)),[t,Q]=bas(Z.KW,nw,(w-Z.w0)/(Z.w1-Z.w0)),id=[],v=[];for(let i=0;i<4;i++)for(let j=0;j<4;j++){id.push((s+i)*M+t+j);v.push(N[i]*Q[j])}for(let i=0;i<16;i++){B[id[i]]+=wt*v[i]*h;for(let j=i;j<16;j++)A[id[i]*bw+id[j]-id[i]]+=wt*v[i]*v[j]}};
+   for(const[u,w,h]of R)put(u,w,h,1);for(const[u,w,h,wt]of I)put(u,w,h,it<0?wt*.3:wt*1e-4);
+   const reg=(ids,cs,w)=>{for(let i=0;i<ids.length;i++)for(let j=i;j<ids.length;j++)A[ids[i]*bw+ids[j]-ids[i]]+=w*cs[i]*cs[j]};const mu2=it<0?1e-2:1e-6;for(let i=0;i<nu+3;i++)for(let j=0;j<M;j++){if(i+2<nu+3)reg([i*M+j,(i+1)*M+j,(i+2)*M+j],[1,-2,1],mu2);if(j+2<M)reg([i*M+j,i*M+j+1,i*M+j+2],[1,-2,1],mu2);if(calm){const g=(K,i)=>(K[i+1]+K[i+2]+K[i+3])/3,t=Math.max(h0-hm,Math.min(h1+hm,ev(calm,Z.u0+g(Z.KU,i)*(Z.u1-Z.u0),Z.w0+g(Z.KW,j)*(Z.w1-Z.w0))[0])),r=5e-6;A[(i*M+j)*bw]+=r;B[i*M+j]+=r*t}else A[(i*M+j)*bw]+=1e-12}
+   if(!chol(A,n,bw,B))break;Z.C=Array.from(B);if(it<0){calm=Z;continue}let e=0;const mu3=new Set(),mw3=new Set();rim.forEach((p,k)=>{const d=Math.abs(dn(Z,p)[0]);e=Math.max(e,d);if(d>goal){mu3.add(bas(Z.KU,nu,(R[k][0]-Z.u0)/(Z.u1-Z.u0))[0]);mw3.add(bas(Z.KW,nw,(R[k][1]-Z.w0)/(Z.w1-Z.w0))[0])}});if(!best||e<best.err*.9)best={...Z,err:e};if(e<goal)break;
+   // finer only where it is still off
+   const cut=(B,m,L)=>{const o=[];for(let i=0;i+1<B.length;i++){o.push(B[i]);if(m.has(i)&&(B[i+1]-B[i])*L>.1)o.push((B[i]+B[i+1])/2)}o.push(1);return o},a2=cut(BU,mu3,LU),b2=cut(BW,mw3,LW);if((a2.length===BU.length&&b2.length===BW.length)||a2.length>130||b2.length>130||a2.length*b2.length>6500)break;BU=a2;BW=b2}
+  return best};
+ const step=(S,{id,R})=>{const pt=p=>id(`CARTESIAN_POINT('',(${p.map(x=>{const t=x.toFixed(7).replace(/0+$/,'');return t==='-0.'?'0.':t}).join(',')}))`);const nu=S.nu,nw=S.nw,M=nw+3,gr=(K,i)=>(K[i+1]+K[i+2]+K[i+3])/3,U=x=>S.u0+x*(S.u1-S.u0),Wd=y=>S.w0+y*(S.w1-S.w0),kn=(K,n,e,m)=>[Array.from({length:n+1},(_,i)=>i===0||i===n?e:m).join(','),Array.from({length:n+1},(_,i)=>R(K[i+3])).join(',')];const[mw,kw]=kn(S.KW,nw,4,1);
+  if(S.ch==='plane'){const[mu,ku]=kn(S.KU,nu,4,1),rows=[];for(let i=0;i<nu+3;i++){const r=[];for(let j=0;j<M;j++)r.push(pt(add(add(add(S.o,S.e1,U(gr(S.KU,i))),S.e2,Wd(gr(S.KW,j))),S.n,S.C[i*M+j])));rows.push('('+r.join(',')+')')}return id(`B_SPLINE_SURFACE_WITH_KNOTS('',3,3,(${rows.join(',')}),.UNSPECIFIED.,.F.,.F.,.F.,(${mu}),(${mw}),(${ku}),(${kw}),.UNSPECIFIED.)`)}
+  // round chart: written as an ordinary cubic surface through a fine grid of points on it (plain splines are what every CAD program handles best)
+  const fine=(K,n,max)=>{const o=[];for(let i=0;i<n;i++){const a=K[i+3],b=K[i+4],m=Math.max(1,Math.ceil((b-a)/max));for(let k=0;k<m;k++)o.push(a+(b-a)*k/m)}o.push(1);return o};
+  const angle=2*(Math.atan(S.u1)-Math.atan(S.u0)),BU=fine(S.KU,nu,.09/angle),BW=S.KW.slice(3,-3),mU=BU.length-1,KU=clampK(BU),n=mU+3;
+  // interpolate x and y round the arc for every control row along the axis; along the axis nothing needs approximating
+  const xs=Array.from({length:n},(_,i)=>gr(KU,i)),A=xs.map(x=>{const r=new Float64Array(n),[k,N]=bas(KU,mU,x);N.forEach((v,q)=>r[k+q]=v);return r}),B=xs.map(x=>{const t=U(x),r=new Float64Array(2*M),[s0,N]=bas(S.KU,nu,x),d=1+t*t;for(let q=0;q<M;q++){let f=0;for(let k=0;k<4;k++)f+=N[k]*S.C[(s0+k)*M+q];r[q]=f*(1-t*t)/d;r[M+q]=f*2*t/d}return r});
+  for(let c=0;c<n;c++){let p=c;for(let k=c+1;k<Math.min(n,c+5);k++)if(Math.abs(A[k][c])>Math.abs(A[p][c]))p=k;[A[c],A[p]]=[A[p],A[c]];[B[c],B[p]]=[B[p],B[c]];for(let k=c+1;k<Math.min(n,c+5);k++){const f=A[k][c]/A[c][c];if(!f)continue;for(let q=c;q<Math.min(n,c+9);q++)A[k][q]-=f*A[c][q];for(let q=0;q<2*M;q++)B[k][q]-=f*B[c][q]}}
+  for(let c=n-1;c>=0;c--){for(let k=c+1;k<Math.min(n,c+9);k++)if(A[c][k])for(let q=0;q<2*M;q++)B[c][q]-=A[c][k]*B[k][q];for(let q=0;q<2*M;q++)B[c][q]/=A[c][c]}
+  const rows=B.map(r=>'('+Array.from({length:M},(_,q)=>pt(add(add(add(S.c,S.e1,r[q]),S.e2,r[M+q]),S.a,Wd(gr(S.KW,q))))).join(',')+')'),[mu,ku]=kn(KU,mU,4,1);
+  return id(`B_SPLINE_SURFACE_WITH_KNOTS('',3,3,(${rows.join(',')}),.UNSPECIFIED.,.F.,.F.,.F.,(${mu}),(${mw}),(${ku}),(${kw}),.UNSPECIFIED.)`)};
+ return{fit,dn,step}})();
+const CurvedExact=(mesh,M0,tol,o)=>{o=o||{};const CF=CurveFaces,{dot,sub,add,cross,len,norm,perp}=CF.vec,G=CF.topo(mesh),{F,ar,n:fn}=G,T=mesh.tris,EPS=1e-7,mv=o.move||Math.max(.3,3*tol),keep=o.keep||new Set();
+ const pre=S=>S.t==='plane'||S.t==='cyl'||S.t==='cone'||S.t==='sph',faces=M0.faces.map(f=>({...f})),A={};for(const f of faces)A[f.r]=f;const E=M0.E.map(e=>({...e,P:e.P.map(p=>p.slice())})),fsOf=new Map();for(let f=0;f<F;f++){const r=M0.reg[f];if(!fsOf.has(r))fsOf.set(r,[]);fsOf.get(r).push(f)}
+ // two edges of one face that leave a corner on top of each other: the face has no width there. Let the faces on the other two sides share that stretch
+ let spurs=0;const movedE=new Set();{for(const f of faces)f.loops=f.loops.map(l=>l.map(q=>q.slice()));const plen=P=>P.reduce((s,p,i)=>i?s+len(sub(p,P[i-1])):0,0),ptsOf=e=>e.kind==='line'?Array.from({length:9},(_,i)=>e.P[0].map((x,j)=>x+(e.P[1][j]-x)*i/8)):e.kind==='poly'?e.P:curvedSpline.along(e.P,3);
+  const near=(p,P)=>{let b=1e9,bi=0,bp=null;for(let i=0;i+1<P.length;i++){const d=sub(P[i+1],P[i]),l2=dot(d,d)||1e-18,t=Math.max(0,Math.min(1,dot(sub(p,P[i]),d)/l2)),q=add(P[i],d,t),w=len(sub(p,q));if(w<b){b=w;bi=i;bp=q}}return[b,bi,bp]};
+  const swap=(e,a,b)=>{if(e.v0===a)e.v0=b;else e.v1=b};
+  for(let go=1,g=0;go&&g<200;g++){go=0;scan:for(const f of faces)for(const l of f.loops){if(l.length<3)continue;for(let i=0;i<l.length;i++){const q1=l[i],q2=l[(i+1)%l.length],e1=E[q1[0]],e2=E[q2[0]];if(e1===e2||e1.kind==='poly'||e2.kind==='poly'||e1.dead||e2.dead)continue;const v=q1[1]>0?e1.v1:e1.v0,v2=q2[1]>0?e2.v0:e2.v1;if(v!==v2||e1.v0===e1.v1||e2.v0===e2.v1)continue;const L1=plen(e1.P),L2=plen(e2.P),qs=L1<L2?q1:q2,ql=L1<L2?q2:q1,es=E[qs[0]],el=E[ql[0]];const w=es.v0===v?es.v1:es.v0,u=el.v0===v?el.v1:el.v0;if(w===u||Math.min(L1,L2)<.02||movedE.has(qs[0]))continue;const oS=A[es.a===f.r?es.b:es.a],oL=A[el.a===f.r?el.b:el.a],lev=oS&&oL&&oS.S.t==='plane'&&oL.S.t==='plane'&&Math.abs(dot(oS.S.n,oL.S.n))>1-1e-9&&Math.abs(oS.S.d-oL.S.d*Math.sign(dot(oS.S.n,oL.S.n)))<1e-5,near0=(lev?3:Math.min(L1,L2)<40*tol?1.05:.6)*tol;
+    const Pl=ptsOf(el);let m=0;for(const p of ptsOf(es)){m=Math.max(m,near(p,Pl)[0]);if(m>near0)break}if(m>near0)continue;const pw=es.v0===w?es.P[0]:es.P[es.P.length-1],[,bi,bp]=near(pw,Pl),fw=el.v0===v;let rest=fw?[pw,...Pl.slice(bi+1)]:[...Pl.slice(0,bi+1),pw];if(plen(rest)<.02)continue;
+    const Y=A[el.a===f.r?el.b:el.a],Zr=es.a===f.r?es.b:es.a;if(!Y)continue;const lY=Y.loops.find(x=>x.some(q=>q[0]===ql[0]));if(!lY)continue;const k=lY.findIndex(q=>q[0]===ql[0]);
+    movedE.add(qs[0]);// f lets go of the short edge
+    l.splice(l.indexOf(qs),1);if(Zr===Y.r){const kz=lY.findIndex(q=>q[0]===qs[0]);if(kz>=0)lY.splice(kz,1);es.dead=true}else{const out=lY[k][1]>0?el.v0===v:el.v1===v;/* Y runs along the long edge away from the corner? */const sg=out?(es.v0===v?1:-1):(es.v0===w?1:-1);lY.splice(out?k:k+1,0,[qs[0],sg]);if(es.a===f.r)es.a=Y.r;else es.b=Y.r}
+    // the long edge now starts where the short one ends
+    if(rest.length>40){const st=Math.ceil(rest.length/40);rest=rest.filter((_,i)=>i%st===0||i===rest.length-1)}el.P=rest;swap(el,v,w);if(el.kind!=='line')el.kind=rest.length>2?'spl':'line';else el.P=[rest[0],rest[rest.length-1]];spurs++;go=1;break scan}}}}
+ const spread=f=>{const N=fsOf.get(f.r),st=Math.max(1,Math.floor(N.length/80));let lo=1;const v=[];for(let i=0;i<N.length;i+=st)v.push(fn[N[i]]);for(const a of v)for(const b of v)lo=Math.min(lo,dot(a,b));return lo};
+ for(const f of faces){const S=f.S;f.free=!pre(S)||!!S.facet||f.area<500*tol*tol||(o.freed&&o.freed.has(f.r));f.pr=S.facet?f.area*1e-6:S.t==='plane'?f.area:f.area*.5*(S.sq?1.5:1);f.wide=!f.free&&S.t!=='plane'&&(S.t==='sph'?spread(f)<-.9:(()=>{/* goes more than about half way round: only a true round shape can do that */const e=perp(S.a),g=cross(S.a,e),N=fsOf.get(f.r).map(x=>Math.atan2(dot(fn[x],g),dot(fn[x],e))).sort((a,b)=>a-b);let gap=N[0]+2*Math.PI-N[N.length-1];for(let i=1;i<N.length;i++)gap=Math.max(gap,N[i]-N[i-1]);return gap<2.9})());if(f.wide)f.pr+=1e6}
+ const at=(p0,Xs,cap)=>{let p=p0.slice();for(let it=0;it<60;it++){const L=1e-13,m=[[L,0,0],[0,L,0],[0,0,L]],b=[0,0,0];let w=0;for(const X of Xs){const d=CF.dist(X,p),g=CF.nrm(X,p);w=Math.max(w,Math.abs(d));for(let i=0;i<3;i++){b[i]-=g[i]*d;for(let j=0;j<3;j++)m[i][j]+=g[i]*g[j]}}if(w<1e-10)break;const x=CF.solve(m,b);if(!x||!isFinite(x[0]))return null;const l=len(x);p=add(p,x,l>.3?.3/l:1);if(len(sub(p,p0))>cap)return null}for(const X of Xs)if(!(Math.abs(CF.dist(X,p))<EPS))return null;return p};
+ const V=new Map(),inc=new Map();E.forEach((e,i)=>{if(e.dead||!A[e.a]||!A[e.b])return;for(const[v,p]of[[e.v0,e.P[0]],[e.v1,e.P[e.P.length-1]]]){if(!V.has(v)){V.set(v,p);inc.set(v,new Set())}inc.get(v).add(e.a);inc.get(v).add(e.b)}if(e.kind==='poly')e.c.forEach((v,j)=>{if(!V.has(v)){V.set(v,e.P[j]);inc.set(v,new Set())}inc.get(v).add(e.a);inc.get(v).add(e.b)})});
+ const nudged=new Map();
+ const W=new Map();let left=0,why={corner:0,edge:0};const drop=(f,w)=>{if(f.wide||f.free||keep.has(f.r)){if(!f.free){f.stuck=1;left++}return false}f.free=true;why[w]++;return true};
+ const solveV=v=>{const fs=[...inc.get(v)].map(r=>A[r]).filter(f=>!f.free).sort((a,b)=>b.pr-a.pr),Xs=[];let p=V.get(v);for(const f of fs){const q=at(V.get(v),[...Xs,f.S],mv)||at(p,[...Xs,f.S],mv);if(q){Xs.push(f.S);p=q}else{if(o.dbg&&f.area>30)console.log('DROP',f.S.t,f.area.toFixed(1),'at',V.get(v).map(x=>x.toFixed(1)).join(),'because',fs.map(x=>x.S.t+x.area.toFixed(1)+(x.wide?'W':'')+(x.S.sq?'q':'')+':'+CF.dist(x.S,V.get(v)).toFixed(3)+'/'+Math.round(Math.acos(Math.max(-1,Math.min(1,dot(CF.nrm(x.S,V.get(v)),CF.nrm(f.S,V.get(v)))*x.S.sg*f.S.sg)))*57.3)).join('  '));drop(f,'corner')}}W.set(v,p)};
+ // a flat that misses a corner by a hair is moved over by that hair rather than bent: find the corners fixed without it, and pass through them
+ const fixedAt=(v,f)=>{const fs=[...inc.get(v)].map(r=>A[r]).filter(x=>!x.free&&x!==f&&x.pr>f.pr).sort((a,b)=>b.pr-a.pr),Xs=[];let p=V.get(v);for(const x of fs){const q=at(V.get(v),[...Xs,x.S],mv);if(q){Xs.push(x.S);p=q}}const n=Xs.map(X=>CF.nrm(X,p));if(Xs.length===2){/* two faces already fix the line this flat should run through */const c=cross(n[0],n[1]);return len(c)>.05&&Math.abs(dot(f.S.n,c))<.02*len(c)?p:null}if(Xs.length<3)return null;const d=Math.abs(dot(n[0],cross(n[1],n[2])));return d>.03||Xs.length>3?p:null};
+ {const flats=faces.filter(f=>!f.free&&f.S.t==='plane').sort((a,b)=>b.pr-a.pr),vOf=new Map();for(const[v,rs]of inc)for(const r of rs){if(!vOf.has(r))vOf.set(r,[]);vOf.get(r).push(v)}
+  for(const f of flats){const H=[];for(const v of vOf.get(f.r)||[]){const p=fixedAt(v,f);if(p)H.push(p)}if(!H.length)continue;const off=Math.max(...H.map(p=>Math.abs(CF.dist(f.S,p))));if(off<EPS||off>.6*tol)continue;const pts=(vOf.get(f.r)||[]).map(v=>V.get(v));let S=null;const try1=X=>{if(!X||H.some(p=>Math.abs(CF.dist(X,p))>EPS))return;if(Math.max(...pts.map(p=>Math.abs(CF.dist(X,p))))>Math.max(...pts.map(p=>Math.abs(CF.dist(f.S,p))))+tol)return;S=X};
+   const n=f.S.n;{const d=H.reduce((s,p)=>s+dot(n,p)/H.length,0);try1({...f.S,d})}
+   if(!S&&H.length>=2){let a=H[0],b=H[1],m=0;for(const p of H)for(const q of H){const l=len(sub(p,q));if(l>m){m=l;a=p;b=q}}if(m>1){const e=norm(sub(b,a)),n1=norm(add(n,e,-dot(n,e)));try1({...f.S,n:n1,d:dot(n1,a)});if(!S&&H.length>2){let c=null,w=0;for(const p of H){const v=sub(p,a),h=len(add(v,e,-dot(v,e)));if(h>w){w=h;c=p}}if(w>1){let n2=norm(cross(e,sub(c,a)));if(dot(n2,n)<0)n2=n2.map(x=>-x);try1({...f.S,n:n2,d:dot(n2,a)})}}}}
+   if(S){delete S.org;nudged.set(f.r,off);f.S=S}}}
+ for(const v of V.keys())solveV(v);
+ // edges: on both faces where the two really meet, otherwise on the more important one
+ const fr=n0=>{const o=[0];for(const k of[1/27,1/9,1/3])o.push(k/n0);for(let i=1;i<n0;i++)o.push(i/n0);for(const k of[1/3,1/9,1/27])o.push(1-k/n0);o.push(1);return o};
+ const sample=(e,n0)=>{const ts=fr(n0),n=ts.length-1;const P=e.kind==='spl'&&e.P.length>2?curvedSpline.along(e.P,2):e.P,L=[0];for(let i=1;i<P.length;i++)L.push(L[i-1]+len(sub(P[i],P[i-1])));const t=L[L.length-1],Q=[];let i=1;for(let k=0;k<=n;k++){const s=t*ts[k];while(i<L.length-1&&L[i]<s)i++;const x=(s-L[i-1])/((L[i]-L[i-1])||1);Q.push(add(P[i-1],sub(P[i],P[i-1]),x))}return Q};
+ // a curve must not turn sharply back over a hair's width
+ const calm=Q=>{for(let g=0;g<400&&Q.length>3;g++){let bi=-1,bs=1;for(let i=1;i+1<Q.length;i++){const x=sub(Q[i],Q[i-1]),y=sub(Q[i+1],Q[i]),lx=len(x),ly=len(y),m=Math.min(lx,ly),c=dot(x,y)/((lx*ly)||1);if(m<1e-4&&bs>-2){bs=-2;bi=i}else if(m<.4&&c<.8&&c<bs){bs=c;bi=i}else if(m<.02&&c<.97&&c<bs){bs=c;bi=i}}if(bi<0)break;/* drop whichever of the three points smooths it most, never an end */let k=bi,b2=-9;for(const j of[bi-1,bi,bi+1]){if(j<1||j>Q.length-2)continue;const R=Q.filter((_,i)=>i!==j);let w=1;for(let i=Math.max(1,j-2);i<Math.min(R.length-1,j+2);i++){const x=sub(R[i],R[i-1]),y=sub(R[i+1],R[i]);w=Math.min(w,dot(x,y)/((len(x)*len(y))||1))}if(w>b2){b2=w;k=j}}Q=Q.filter((_,i)=>i!==k)}return Q};
+ const doE=e=>{const a=A[e.a],b=A[e.b],U=[a,b].filter(f=>!f.free),p0=W.get(e.v0),p1=W.get(e.v1);if(e.kind==='poly'){e.N=e.c.map(v=>W.get(v));e.k='poly';for(const f of U)for(let i=0;i+1<e.N.length;i++){const m=e.N[i].map((x,j)=>(x+e.N[i+1][j])/2);if(Math.abs(CF.dist(f.S,m))>1e-5&&f.S.t!=='plane')return drop(f,'edge')}return false}
+  const tot=e.P.reduce((s,p,i)=>i?s+len(sub(p,e.P[i-1])):0,0),closed=e.v0===e.v1,o0=e.P[0],o1=e.P[e.P.length-1],d0=sub(p0,o0),d1=sub(p1,o1);let rm=1e9;for(const f of U)if(f.S.t!=='plane')rm=Math.min(rm,f.S.r||5);
+  if(!closed&&U.length===2&&a.S.t==='plane'&&b.S.t==='plane'){if(U.every(f=>Math.abs(CF.dist(f.S,p0))<1e-6&&Math.abs(CF.dist(f.S,p1))<1e-6)&&tot<3*len(sub(p1,p0))+1e-3){e.N=[p0,p1];e.k='line';return false}return drop(a.pr<b.pr?a:b,'edge')}
+  for(let n=Math.max(e.kind==='line'?4:6,Math.min(80,Math.ceil(tot/Math.min(1.2,.35*rm))));;n=Math.ceil(n*1.8)){const ts=fr(n),n1=n;{}let Q=sample(e,n);n=Q.length-1;let ok=true;for(let i=0;i<=n;i++){if(i===0){Q[0]=p0.slice();continue}if(i===n){Q[n]=p1.slice();continue}const t=ts[i];Q[i]=add(add(Q[i],d0,1-t),d1,t);if(U.length){const q=at(Q[i],U.map(f=>f.S),mv);if(!q){ok=false;break}Q[i]=q}}
+   // points crowded at an end may have slid behind the corner: leave those out
+   if(ok&&Q.length>9)for(const r of[0,1]){if(r)Q.reverse();const g=sub(Q[5],Q[0]);let last=Q[0];const K=[Q[0]];for(let i=1;i<5;i++){const x=sub(Q[i],last),y=sub(Q[5],Q[i]);if(dot(x,g)>.5*len(x)*len(g)&&dot(y,g)>.5*len(y)*len(g)&&len(x)>2e-4){K.push(Q[i]);last=Q[i]}}Q=K.concat(Q.slice(5));if(r)Q.reverse()}
+   if(ok&&!closed)Q=calm(Q);n=Q.length-1;
+   // no doubling back
+   if(ok)for(let i=1;i+1<=n;i++){const x=sub(Q[i],Q[i-1]),y=sub(Q[i+1],Q[i]);const w0=len(x);if(Math.min(len(x),len(y))<.02)continue;if(!(len(x)>.05*w0)||dot(x,y)<.2*len(x)*len(y)){ok=false;break}}
+   if(!ok&&tot<1.5&&!closed){/* a stub: straight, or a gentle bow, between its two corners */const R=[p0,...[1,2,3].map(i=>p0.map((x,j)=>x+(p1[j]-x)*i/4)),p1];ok=true;for(let i=1;i<4&&U.length;i++){const q=at(R[i],U.map(f=>f.S),.5*tot+.02);if(q)R[i]=q;else ok=false}for(let i=1;i<4&&ok;i++){const x=sub(R[i],R[i-1]),y=sub(R[i+1],R[i]);if(dot(x,y)<=0)ok=false}if(ok){Q=R;n=1e3}}
+   if(!ok){if(o.dbg&&U.length===2)console.log('EDROP',a.S.t,a.area.toFixed(1),b.S.t,b.area.toFixed(1),'len',tot.toFixed(1));if(U.length===2)return drop(a.pr<b.pr?a:b,'edge');e.N=sample(e,Math.max(3,Math.min(n,40)));e.N[0]=p0;e.N[e.N.length-1]=p1;if(!closed)e.N=calm(e.N);e.k=e.N.length>2?'spl':'line';if(o.dbg&&U.length)console.log('EDROP1',U[0].S.t,U[0].area.toFixed(1),tot.toFixed(1));return U.length?drop(U[0],'edge'):false}
+   const d=norm(sub(p1,p0));let w=0;if(!closed)for(const p of Q){const v=sub(p,p0);w=Math.max(w,len(add(v,d,-dot(v,d))))}if(!closed&&w<(U.length===2||U.some(f=>f.S.t!=='plane')?1e-6:e.kind==='line'?1:1e-6)&&U.every(f=>f.S.t==='plane'||f.S.t==='cyl'||w<1e-6)){let g=0;for(const f of U)for(let i=1;i<8;i++)g=Math.max(g,Math.abs(CF.dist(f.S,p0.map((x,j)=>x+(p1[j]-x)*i/8))));if(g<2e-6){e.N=[p0,p1];e.k='line';return false}}
+   {const pl=CF.fitPlane(closed?Q.slice(1):Q);if(Q.length>4&&Math.max(...Q.map(p=>Math.abs(CF.dist(pl,p))))<1e-6){const k=CF.kasa(closed?Q.slice(1):Q,pl.n);if(k&&k.r<500&&Math.max(...Q.map(p=>Math.abs(len(add(sub(p,k.c),pl.n,-dot(sub(p,k.c),pl.n)))-k.r)))<1e-6){e.N=Q;e.k='circ';e.circ={c:k.c,r:k.r,n:pl.n};return false}}}
+   e.N=Q;e.k='spl';let g=0;if(U.length)for(const p of curvedSpline.along(Q,2))for(const f of U)g=Math.max(g,Math.abs(CF.dist(f.S,p)));if(g<(o.eg||1.5e-5)||n1>170)return false;n=n1}};
+ const byF=new Map();E.forEach((e,i)=>{if(!e.dead&&A[e.a]&&A[e.b])for(const r of[e.a,e.b]){if(!byF.has(r))byF.set(r,[]);byF.get(r).push(i)}});let dirty=new Set(E.keys()),gd=0;
+ while(dirty.size&&gd++<60){const nx=new Set();for(const i of dirty){const e=E[i];if(e.dead||!A[e.a]||!A[e.b])continue;const f0=[A[e.a].free,A[e.b].free];if(doE(e)){const r=A[e.a].free!==f0[0]?e.a:e.b,vs=new Set();for(const j of byF.get(r)){vs.add(E[j].v0);vs.add(E[j].v1);if(E[j].kind==='poly')for(const v of E[j].c)vs.add(v)}for(const j of byF.get(r))nx.add(j);for(const v of vs){const q0=W.get(v);solveV(v);if(len(sub(q0,W.get(v)))>1e-9)for(const x of inc.get(v))for(const j of byF.get(x)||[])if(E[j].v0===v||E[j].v1===v||E[j].kind==='poly')nx.add(j)}}}dirty=nx}
+ for(const e of E)if(!e.dead&&e.N){e.P=e.N;e.kind=e.k;delete e.N}else if(e.dead&&W.has(e.v0))e.P=[W.get(e.v0),W.get(e.v0)];
+ // rebuild the ones that have to give
+ const dense=e=>{if(e.Dn)return e.Dn;const L=e.P.reduce((s,p,i)=>i?s+len(sub(p,e.P[i-1])):0,0),k=Math.max(3,Math.min(12,Math.ceil(L/e.P.length/.12)));return e.Dn=curvedSpline.along(e.P,k)};
+ let built=0,bad=0,errs=[];for(const f of faces){if(!f.free)continue;const fs=fsOf.get(f.r),rim=[],inn=[];for(const l of f.loops)for(const q of l){const e=E[q[0]];if(e.kind==='poly'){const k=q[2],a=e.P[k],b=e.P[k+1];for(let t=0;t<=6;t++)rim.push(a.map((x,j)=>x+(b[j]-x)*t/6))}else if(e.kind==='line'){const L=len(sub(e.P[1],e.P[0])),n=Math.max(16,Math.min(700,Math.ceil(L/.12)));for(let t=0;t<=n;t++)rim.push(e.P[0].map((x,j)=>x+(e.P[1][j]-x)*t/n))}else rim.push(...dense(e))}
+  let nn=[0,0,0],Ar=0;for(const x of fs){nn=add(nn,fn[x],ar[x]);Ar+=ar[x]}const old=f.S0&&!f.S.facet?f.S:null;
+  for(const x of fs){const q=[0,1,2].map(k=>[0,1,2].map(j=>mesh.verts[T[x*3+k]*3+j])),n=Math.max(1,Math.min(12,Math.ceil(Math.sqrt(ar[x])/.8))),l=Math.max(...[0,1,2].map(k=>len(sub(q[k],q[(k+1)%3])))),m=Math.max(n,Math.min(24,Math.ceil(l/1.5)));for(let i=0;i<=m;i++)for(let j=0;i+j<=m;j++){const a=(i+1/3)/(m+1),b=(j+1/3)/(m+1),c=1-a-b;let p=[0,1,2].map(k=>q[0][k]*a+q[1][k]*b+q[2][k]*c);if(old){const d=CF.dist(old,p);if(Math.abs(d)<.6)p=add(p,CF.nrm(old,p),-d)}inn.push([p,Math.min(1,ar[x]/(m*m)+.02)])}}
+  const n0=norm(nn),flat=len(nn)>.45*Ar&&!fs.some(x=>dot(fn[x],n0)<.35&&ar[x]>.02),cand=[];if(flat){let o=[0,0,0];for(const p of rim)o=add(o,p,1/rim.length);// long way first
+   const e=perp(n0),g=cross(n0,e);let a=0,b=0,c=0;for(const p of rim){const v=sub(p,o),x=dot(v,e),y=dot(v,g);a+=x*x;b+=x*y;c+=y*y}const th=.5*Math.atan2(2*b,a-c),e1=norm(add(e.map(x=>x*Math.cos(th)),g,Math.sin(th)));cand.push({ch:'plane',o,e1,e2:cross(n0,e1),n:n0,sg:1})}
+  if(!flat||f.S.t==='wrap'){const ax=[];if(f.S.a)ax.push(f.S.a);const m3=[[0,0,0],[0,0,0],[0,0,0]];for(const x of fs)for(let i=0;i<3;i++)for(let j=0;j<3;j++)m3[i][j]+=ar[x]*fn[x][i]*fn[x][j];ax.push(CF.eig(m3).v[0]);const o0=(f.S0&&f.S0.a&&!f.S.facet)?f.S0:f.S;if(o0.t==='cyl'||o0.t==='cone'){let g=[0,0,0];for(const x of fs)g=add(g,fn[x],ar[x]*o0.sg);g=add(g,o0.a,-dot(g,o0.a));let h=0;for(const p of rim)h+=dot(sub(p,o0.c),o0.a)/rim.length;if(len(g)>1e-6){const e1=norm(g);cand.push({ch:'wrap',c:add(o0.c,o0.a,h),a:o0.a,e1,e2:cross(o0.a,e1),sg:o0.sg})}}const P=rim.filter((_,i)=>i%Math.ceil(rim.length/200)===0);for(const a of ax){const w=CF.fitWrap(P,P.map(()=>1),fs.map(x=>[[0,1,2].map(j=>(mesh.verts[T[x*3]*3+j]+mesh.verts[T[x*3+1]*3+j]+mesh.verts[T[x*3+2]*3+j])/3),fn[x],ar[x]]),a,3);if(w)cand.push({ch:'wrap',c:w.c,a:w.a,e1:w.e1,e2:w.e2,sg:w.sg})}}
+  let S=null;for(const c of cand){const Z=SplineSurf.fit(c,rim,inn,o.goal||8e-5);if(Z&&(!S||Z.err<S.err*.5))S=Z;if(S&&S.err<1.3*(o.goal||8e-5))break}
+  if(S&&S.err<.05){f.S=S;built++;errs.push([S.err,f.r,f.area,S.ch])}else{bad++;f.nofit=1;errs.push([S?S.err:9,f.r,f.area,'none'])}}
+ errs.sort((a,b)=>b[0]-a[0]);for(const e of E)delete e.Dn;const out={...M0,faces,E,reg:M0.reg,exact:{built,bad,left,why,spurs,nudged:nudged.size,flatsLost:faces.filter(f=>f.free&&(f.S0||{}).t==='plane'&&f.area>40).length,kept:faces.filter(f=>!f.free).length,loose:errs.filter(x=>x[0]>1e-3).length,worst:errs.slice(0,8).map(x=>[+x[0].toFixed(5),x[1],+x[2].toFixed(1),x[3]])}};return out};
+const noMend=(oc,rd)=>{try{const m=rd.GetShapeFixParameters();for(const k of['FixShape.FixSelfIntersectionMode','FixShape.FixIntersectingEdgesMode'])m.Bind(new oc.TCollection_AsciiString(k),new oc.TCollection_AsciiString('0'));rd.SetShapeFixParameters(m)}catch(e){}};
 // The whole job: recognise, build, let the CAD kernel check it, redo only what it rejects.
-async function curvedSolve(oc,mesh,tol,post,opts){opts=opts||{};post=post||(()=>{});const T0=Date.now(),tick=()=>new Promise(r=>setTimeout(r,0));
+async function curvedTry(oc,mesh,tol,post,opts){opts=opts||{};post=post||(()=>{});const T0=Date.now(),tick=()=>new Promise(r=>setTimeout(r,0));
  const b0=Core.bounds(mesh.verts),diag=Math.hypot(...b0.size);
  const G=CurveFaces.topo(mesh),F=G.F,T=mesh.tris;let tot=0;for(let f=0;f<F;f++)tot+=G.ar[f];
  post('Recognizing surfaces',.03);await tick();
- const LIM=Math.max(.2*tol/.08,tol*2),GAP=Math.max(.12*tol/.08,tol*1.5);
+ const LIM0=Math.max(.2*tol/.08,tol*2),GAP=Math.max(.12*tol/.08,tol*1.5);
  const q=CurveFaces.segment(mesh,{tol,rmin:Math.max(.2,tol*4),rmax:Math.max(150,diag),minArea:Math.max(Math.min(.8,tot*2e-5+.05),Math.min(150*tol*tol,tot*4e-4)),seeds:opts.seeds||1500});
- const mvol=Core.analyze(mesh).volume;const c0={reg:q.reg,S:q.S},st={bad:new Set(),pbad:new Set(),raw:new Set(),G,vp:q.vp,inc:q.vp.map(()=>[])};for(let f=0;f<F;f++)for(let k=0;k<3;k++)st.inc[T[f*3+k]].push(f);
- const grid=Core.buildGrid(mesh),E=oc.TopAbs_ShapeEnum,rounds=[];let best=null;
+ const mvol=Core.analyze(mesh).volume;const c0={reg:q.reg,S:q.S},st={even:true,bad:new Set(),pbad:new Set(),raw:new Set(),elv:new Map(),G,vp:q.vp,inc:q.vp.map(()=>[])};for(let f=0;f<F;f++)for(let k=0;k<3;k++)st.inc[T[f*3+k]].push(f);
+ const grid=Core.buildGrid(mesh),E=oc.TopAbs_ShapeEnum,rounds=[];let elvWas=null,rawWas=null,raw0=null,elv0=null,best=null,before=0,base=null;
  const each=(s,t,fn)=>{const ex=new oc.TopExp_Explorer(s,t,E.TopAbs_SHAPE);for(;ex.More();ex.Next())fn(ex.Current());ex.delete&&ex.delete()};
  const MAX=opts.rounds||12;
- for(let rnd=0;rnd<MAX;rnd++){
+ // after the first full check only the faces that changed are checked again; the whole solid gets a full check before it is accepted
+ const triKeep=new Map(),okSig=new Set(),q6=p=>p.map(x=>Math.round(x*1e6)).join();const sigOf=(M,f)=>{const S=f.S,n=[S.t,S.sg];for(const k in S){if(k==='w')continue;const v=S[k];if(typeof v==='number')n.push(k+v);else if(Array.isArray(v))n.push(k+v.join())}for(const l of f.loops)for(const e of l){const P=M.E[e[0]].P;n.push(e[1],M.E[e[0]].kind,P.length,q6(P[0]),q6(P[P.length>>1]),q6(P[P.length-1]))}return n.join('|')};
+ const xOpt=()=>({goal:5e-4,eg:2e-4,...(opts.exactOpts||{}),freed:xFree});const settle=()=>{/* no exact version holds here: at least let the small and freeform faces settle onto their edges */if(exactDone)return false;exactDone=true;exactOn=false;sqOn=null;st.tidy=false;st.even=true;M=best.M;raw0=new Set(best.raw);elv0=new Map(best.elv);st.raw=new Set(raw0);st.elv=new Map(elv0);const sx=CurvedSettle(mesh,M,tol);st.fix=sx;let m=CurvedModel(mesh,c0,tol,st);for(let k=0;k<9;k++){if(!sx.step(m))break;m=CurvedModel(mesh,c0,tol,st)}if(!sx.made)return false;base=best.info;mg=sx;mR=0;mHit=new Map();mPass=9;M=null;needFull=false;return true};let exactDone=false,sl=null,buildSrc=null,exactSrc=null,plainTried=false,exactOn=false,exactN=0,xFree=new Set(),sqOn=null,offN=null,mg=null,mR=0,mPass=1,mNo=new Set(),mHit=new Map();let M=null,needFull=true,lastPunish=null,bestNb=1e9,bestAt=0,lastKey='',same=0;
+ for(let rnd=0;rnd<MAX+(mg?26*mPass:0);rnd++){
+  const late=Date.now()-T0>(opts.maxMs||9e5),stalled=!mg&&rnd-bestAt>11,full=needFull||late||stalled||(!mg&&rnd===MAX-1);needFull=false;
   const pr=(m,x)=>post(`Round ${rnd+1}: ${m}`,Math.min(.97,.15+.8*(1-Math.pow(.75,rnd))+.05*x));
-  pr('building faces and edges',0);await tick();
-  const M=CurvedModel(mesh,c0,tol,st),reg=M.reg,A={};for(const f of M.faces)A[f.r]=f;
-  const text=curvedSTEP(M,opts.name||'part');
+  // closing a stub edge clips the odd sharp corner: the exact version may miss a stray mesh point by a little more
+  const LIM=exactOn?LIM0*1.25:LIM0;pr('building faces and edges',0);await tick();
+  if(!M){elvWas=new Map(st.elv);rawWas=new Set(st.raw);M=CurvedModel(mesh,c0,tol,st);for(const f of M.faces)f.sig=sigOf(M,f)}const reg=M.reg,A={};for(const f of M.faces)A[f.r]=f;
+  const only=full?null:new Set(M.faces.filter(f=>!okSig.has(f.sig)).map(f=>f.r));if(only&&!only.size){if(lastPunish&&!lastPunish.done){lastPunish.done=1;lastPunish.go();M=null}else needFull=true;rnd--;continue}
+  const text=curvedSTEP(M,opts.name||'part',only);
   pr('checking the solid',.4);await tick();
   oc.FS.writeFile('/cf.step',text);const rd=new oc.STEPControl_Reader();if(String(rd.ReadFile('/cf.step')).indexOf('RetDone')<0)throw new Error('the CAD engine could not read its own file');
+  // no silent mending while checking: a crossing outline must show up as that face's fault, not as slivers cut out of it
+  noMend(oc,rd);
   rd.TransferRoots(new oc.Message_ProgressRange());const s=rd.OneShape();
   const an=new oc.BRepCheck_Analyzer(s,true,false),valid=an.IsValid();let solids=0;each(s,E.TopAbs_SOLID,()=>solids++);
   new oc.BRepMesh_IncrementalMesh(s,tol*.25,false,.2,false);
-  const cul=new Set();let odd=0,nb=new Set(),inv=0,nf=0;const V=[],I=[],own=[],noT=new Set(),faceOf=new Map();const kinds={};
+  const cul=new Set(),why=new Map(),wy=(r,x)=>{if(!why.has(r))why.set(r,new Set());why.get(r).add(x)};let odd=0,nb=new Set(),inv=0,nf=0;const V=[],I=[],own=[],noT=new Set(),faceOf=new Map();const kinds={};
   const big=opts.big||tot*.0019;// what counts as a large face scales with the part
   const small=big*.6;const out=[0,0,0,0];let worstOut=0;
   const S_t=x=>x.S.t!=='plane'||x.area<small;const isFacet=x=>!!A[x].S.facet;
   // which of our faces is this? the corner points tell (a face may come back split)
   let nOrd=0;const cornerOf=new Map(),ck=p=>p.map(x=>Math.round(x*2e3)).join();for(const e of M.E)for(const p of[e.P[0],e.P[e.P.length-1]]){const k=ck(p);if(!cornerOf.has(k))cornerOf.set(k,new Set());cornerOf.get(k).add(e.a).add(e.b)}
   const nearName=(f,d)=>{const v=new Map();each(f,E.TopAbs_VERTEX,x=>{const p=oc.BRep_Tool.Pnt(oc.TopoDS.Vertex(x));for(const r of cornerOf.get(ck([p.X(),p.Y(),p.Z()]))||[])v.set(r,(v.get(r)||0)+1)});let b=d,bn=0;for(const[r,n]of v)if(n>bn){bn=n;b=r}return b};
-  each(s,E.TopAbs_FACE,sh=>{nf++;const f=oc.TopoDS.Face(sh),loc=new oc.TopLoc_Location(),h=oc.BRep_Tool.Triangulation(f,loc,0),t=h&&(h.get?h.get():h);
+  const triNew=[];each(s,E.TopAbs_FACE,sh=>{nf++;const f=oc.TopoDS.Face(sh),loc=new oc.TopLoc_Location();let kept=null,h=oc.BRep_Tool.Triangulation(f,loc,0),t=h&&(h.get?h.get():h);
+   // a sound face can fail to draw only because of how its neighbours cut the shared edges: try it on its own before calling it a fault
+   if((!t||(h.IsNull&&h.IsNull()))&&an.IsValid(f)){const q0=nearName(f,-1),c0=A[q0]&&triKeep.get(A[q0].sig);if(c0){h=null;t={NbNodes:()=>c0.v.length/3,NbTriangles:()=>c0.i.length/3,Node:i=>({X:()=>c0.v[i*3-3],Y:()=>c0.v[i*3-2],Z:()=>c0.v[i*3-1]}),Triangle:i=>({Value:k=>c0.i[i*3-4+k]+1})};kept=c0}else try{const c=oc.TopoDS.Face(new oc.BRepBuilderAPI_Copy(f,true,false).Shape());for(const q of[.25,.6]){new oc.BRepMesh_IncrementalMesh(c,tol*q,false,.2,false);h=oc.BRep_Tool.Triangulation(c,loc,0);t=h&&(h.get?h.get():h);if(t&&!(h.IsNull&&h.IsNull()))break}}catch(e){}}
    const regAt=p=>{Core.signedDist(grid,p[0],p[1],p[2],out);return reg[out[3]]};
-   if(!t||(h.IsNull&&h.IsNull())){const gq=new oc.GProp_GProps();oc.BRepGProp.SurfaceProperties(f,gq,false,false);if(Math.abs(gq.Mass())<.02*tol/.08&&an.IsValid(f))return;inv++;const c=[0,0,0];let n=0;each(f,E.TopAbs_VERTEX,x=>{const p=oc.BRep_Tool.Pnt(oc.TopoDS.Vertex(x));c[0]+=p.X();c[1]+=p.Y();c[2]+=p.Z();n++});let r=regAt(c.map(x=>x/n));if(nOrd<M.faces.length)r=nearName(f,r);noT.add(r);cul.add(r);
-    if(A[r].area<small&&!isFacet(r)){nb.add(r);return}let hit=0;for(const lp of A[r].loops)for(const e of lp){const X=M.E[e[0]],o=X.a===r?X.b:X.a;if(A[o].S.t!=='plane'&&A[o].area<(rnd<3?small*.2:small*.7)&&!isFacet(o)){nb.add(o);hit=1}}if(!hit||rnd>6)nb.add(r);return}
-   const n=t.NbNodes(),m=t.NbTriangles(),k0=V.length/3,rev=String(f.Orientation()).indexOf('REVERSED')>=0;for(let i=1;i<=n;i++){const p=t.Node(i);V.push(p.X(),p.Y(),p.Z())}
+   if(!t||(h&&h.IsNull&&h.IsNull())){const gq=new oc.GProp_GProps();oc.BRepGProp.SurfaceProperties(f,gq,false,false);if(Math.abs(gq.Mass())<.02*tol/.08&&an.IsValid(f))return;inv++;const c=[0,0,0];let n=0;each(f,E.TopAbs_VERTEX,x=>{const p=oc.BRep_Tool.Pnt(oc.TopoDS.Vertex(x));c[0]+=p.X();c[1]+=p.Y();c[2]+=p.Z();n++});let r=regAt(c.map(x=>x/n));if(nOrd<M.faces.length)r=nearName(f,r);noT.add(r);cul.add(r);
+    if(A[r].area<small&&!isFacet(r)){nb.add(r);wy(r,'nomesh');return}wy(r,'nomeshBIG');let hit=0;for(const lp of A[r].loops)for(const e of lp){const X=M.E[e[0]],o=X.a===r?X.b:X.a;if(A[o].S.t!=='plane'&&A[o].area<(rnd<3?small*.2:small*.7)&&!isFacet(o)){nb.add(o);hit=1}}if(!hit||rnd>20)nb.add(r);return}
+   const n=t.NbNodes(),m=t.NbTriangles(),k0=V.length/3,rev=!kept&&String(f.Orientation()).indexOf('REVERSED')>=0;const i00=I.length;for(let i=1;i<=n;i++){const p=t.Node(i);V.push(p.X(),p.Y(),p.Z())}
    const i0=I.length/3,vote=new Map(),ds=[];for(let i=1;i<=m;i++){const x=t.Triangle(i);let a=x.Value(1),b=x.Value(2),c=x.Value(3);if(rev){const z=b;b=c;c=z}I.push(k0+a-1,k0+b-1,k0+c-1)}
    const step=Math.max(1,Math.floor(m/50));for(let i=0;i<m;i+=step){const j=(i0+i)*3,p=[0,1,2].map(q=>(V[I[j]*3+q]+V[I[j+1]*3+q]+V[I[j+2]*3+q])/3);const d=Math.abs(Core.signedDist(grid,p[0],p[1],p[2],out));const u=[0,1,2].map(q=>V[I[j+1]*3+q]-V[I[j]*3+q]),w=[0,1,2].map(q=>V[I[j+2]*3+q]-V[I[j]*3+q]);const a=CurveFaces.vec.len(CurveFaces.vec.cross(u,w));vote.set(reg[out[3]],(vote.get(reg[out[3]])||0)+a+1e-9);ds.push([d,p,a])}
-   let r=-1,bv=-1;for(const[x,v]of vote)if(v>bv){bv=v;r=x}for(let i=0;i<m;i++)own.push(r);if(!faceOf.has(r))faceOf.set(r,[]);faceOf.get(r).push(f);
+   let r=-1,bv=-1;for(const[x,v]of vote)if(v>bv){bv=v;r=x}for(let i=0;i<m;i++)own.push(r);if(!full&&A[r]&&n<20000)triNew.push([r,V.slice(k0*3),I.slice(i00).map(x=>x-k0)]);if(!faceOf.has(r))faceOf.set(r,[]);faceOf.get(r).push(f);
    // a face whose triangles do not add up to its own area has a tangled outline, even if the kernel calls it valid
-   {let am=0;for(let i=0;i<m;i++){const j=(i0+i)*3,u=[0,1,2].map(q=>V[I[j+1]*3+q]-V[I[j]*3+q]),w=[0,1,2].map(q=>V[I[j+2]*3+q]-V[I[j]*3+q]);am+=CurveFaces.vec.len(CurveFaces.vec.cross(u,w))/2}const gq=new oc.GProp_GProps();oc.BRepGProp.SurfaceProperties(f,gq,false,false);const ax=gq.Mass();gq.delete();if(Math.abs(am-ax)>.25*Math.max(Math.abs(ax),am)&&Math.abs(am-ax)>.5*tol/.08){odd++;const r1=nearName(f,r);nb.add(r1);cul.add(r1)}}
-   if(!an.IsValid(f)){inv++;const r1=nearName(f,r);nb.add(r1);cul.add(r1)}
-   for(const[d,p,a]of ds){if(a>1e-6)worstOut=Math.max(worstOut,d);if(d>LIM&&a>1e-6){if(A[r].area<big||rnd>5){nb.add(r);continue}let z=-1;for(let v=0;v<st.vp.length;v++){const w=st.vp[v];if(Math.abs(w[0]-p[0])<2.5&&Math.abs(w[1]-p[1])<2.5&&Math.abs(w[2]-p[2])<2.5)for(let k=0;k<st.inc[v].length;k++){const x=reg[st.inc[v][k]];if(!isFacet(x)&&A[x].area<small&&(z<0||A[x].area<A[z].area))z=x}}if(z>=0)nb.add(z)}}});
+   {let am=0;for(let i=0;i<m;i++){const j=(i0+i)*3,u=[0,1,2].map(q=>V[I[j+1]*3+q]-V[I[j]*3+q]),w=[0,1,2].map(q=>V[I[j+2]*3+q]-V[I[j]*3+q]);am+=CurveFaces.vec.len(CurveFaces.vec.cross(u,w))/2}const gq=new oc.GProp_GProps();oc.BRepGProp.SurfaceProperties(f,gq,false,false);const ax=gq.Mass();gq.delete();if(Math.abs(am-ax)>.25*Math.max(Math.abs(ax),am)&&Math.abs(am-ax)>.5*tol/.08){odd++;const r1=nearName(f,r);nb.add(r1);wy(r1,'tangled');cul.add(r1)}}
+   if(!an.IsValid(f)){inv++;const r1=nearName(f,r);nb.add(r1);wy(r1,'invalid');cul.add(r1)}
+   for(const[d,p,a]of ds){if(a>1e-6)worstOut=Math.max(worstOut,d);if(d>LIM*1.1&&a>1e-6){wy(r,'bulge');if(A[r].area>=big)cul.add(r);if(A[r].area<big||rnd>20){nb.add(r);continue}let z=-1;for(let v=0;v<st.vp.length;v++){const w=st.vp[v];if(Math.abs(w[0]-p[0])<2.5&&Math.abs(w[1]-p[1])<2.5&&Math.abs(w[2]-p[2])<2.5)for(let k=0;k<st.inc[v].length;k++){const x=reg[st.inc[v][k]];if(!isFacet(x)&&A[x].area<small&&(z<0||A[x].area<A[z].area))z=x}}if(z>=0)nb.add(z)}}});
   // how far each mesh point is from the new solid (coarse first, exact where it matters)
   pr('measuring against the mesh',.8);await tick();
-  let worst=0,far=0;if(I.length){const g2=Core.buildGrid({verts:Float64Array.from(V),tris:Uint32Array.from(I)});for(let v=0;v<st.vp.length;v++){const p=st.vp[v];let d=Math.abs(Core.signedDist(g2,p[0],p[1],p[2],null));
-   if(d>tol*1.2){const vx=new oc.BRepBuilderAPI_MakeVertex(new oc.gp_Pnt(p[0],p[1],p[2])).Vertex();for(const r of new Set(st.inc[v].map(f=>reg[f])))for(const f of faceOf.get(r)||[]){const x=new oc.BRepExtrema_DistShapeShape(vx,f,oc.Extrema_ExtFlag.Extrema_ExtFlag_MINMAX,oc.Extrema_ExtAlgo.Extrema_ExtAlgo_Grad,new oc.Message_ProgressRange());if(x.IsDone())d=Math.min(d,x.Value());x.delete()}}
-   worst=Math.max(worst,d);if(d>LIM){far++;const z=[...new Set(st.inc[v].map(f=>reg[f]))].filter(x=>!isFacet(x));if(z.length&&!z.some(x=>nb.has(x)||noT.has(x))){const y=z.reduce((a,b)=>A[a].area<A[b].area?a:b);if(rnd>6||A[y].area<big)nb.add(y)}}}}
+  let worst=0,far=0;if(I.length){const g2=Core.buildGrid({verts:Float64Array.from(V),tris:Uint32Array.from(I)}),D=[];for(let v=0;v<st.vp.length;v++){if(only&&!st.inc[v].every(f=>only.has(reg[f])))continue;const p=st.vp[v];D.push([Math.abs(Core.signedDist(g2,p[0],p[1],p[2],null)),v])}D.sort((a,b)=>b[0]-a[0]);
+   // the display triangles overstate the distance: ask the kernel for the exact one, furthest points first, until none can be worse
+   let left=150;for(const[d0,v]of D){if(d0<=worst||(d0<=LIM&&left<=0))break;let d=d0;const p=st.vp[v];
+    if(left-->0){const vx=new oc.BRepBuilderAPI_MakeVertex(new oc.gp_Pnt(p[0],p[1],p[2])).Vertex();for(const r of new Set(st.inc[v].map(f=>reg[f])))for(const f of faceOf.get(r)||[]){const x=new oc.BRepExtrema_DistShapeShape(vx,f,oc.Extrema_ExtFlag.Extrema_ExtFlag_MINMAX,oc.Extrema_ExtAlgo.Extrema_ExtAlgo_Grad,new oc.Message_ProgressRange());if(x.IsDone())d=Math.min(d,x.Value());x.delete()}}
+   worst=Math.max(worst,d);if(d>LIM){far++;const z=[...new Set(st.inc[v].map(f=>reg[f]))].filter(x=>!isFacet(x));if(z.length&&!z.some(x=>nb.has(x)||noT.has(x))){const y=z.reduce((a,b)=>A[a].area<A[b].area?a:b);wy(y,'far');if(rnd>20||A[y].area<big)nb.add(y)}}}}
   // edges must lie on both their faces
-  let gaps=0,gmax=0;const ends=M.E.map(e=>[...e.P[0],...e.P[e.P.length-1]]),seen=new Set();
-  each(s,E.TopAbs_EDGE,x=>{const e=oc.TopoDS.Edge(x),t=oc.BRep_Tool.Tolerance(e);gmax=Math.max(gmax,t);if(t<=GAP)return;const c=new oc.BRepAdaptor_Curve(e),a=c.Value(c.FirstParameter()),b=c.Value(c.LastParameter()),u=[a.X(),a.Y(),a.Z(),b.X(),b.Y(),b.Z()];let bi=-1,bd=1e9;ends.forEach((w,i)=>{let d1=0,d2=0;for(let k=0;k<6;k++){d1+=Math.abs(w[k]-u[k]);d2+=Math.abs(w[k]-u[(k+3)%6])}const d=Math.min(d1,d2);if(d<bd){bd=d;bi=i}});if(seen.has(bi))return;seen.add(bi);gaps++;const z=[M.E[bi].a,M.E[bi].b].filter(x=>!isFacet(x)&&A[x].area<small);if(z.length)nb.add(z.sort((x,y)=>(A[x].S.t==='plane')-(A[y].S.t==='plane')||A[x].area-A[y].area)[0])});
-  if(rnd<8)nb=new Set([...nb].filter(x=>A[x].area<big));nb=new Set([...nb].filter(x=>!isFacet(x)));
-  const gp=new oc.GProp_GProps();oc.BRepGProp.VolumeProperties(s,gp,false,false,false);const vol=gp.Mass();let tv=0;for(let i=0;i<I.length;i+=3){const a=I[i]*3,q=I[i+1]*3,c=I[i+2]*3;tv+=(V[a]*(V[q+1]*V[c+2]-V[q+2]*V[c+1])-V[a+1]*(V[q]*V[c+2]-V[q+2]*V[c])+V[a+2]*(V[q]*V[c+1]-V[q+1]*V[c]))/6}
+  let gaps=0,gmax=0;const gapE=new Set();const ends=M.E.map(e=>[...e.P[0],...e.P[e.P.length-1]]),seen=new Set();
+  each(s,E.TopAbs_EDGE,x=>{const e=oc.TopoDS.Edge(x),t=oc.BRep_Tool.Tolerance(e);gmax=Math.max(gmax,t);if(t<=GAP)return;const c=new oc.BRepAdaptor_Curve(e),a=c.Value(c.FirstParameter()),b=c.Value(c.LastParameter()),u=[a.X(),a.Y(),a.Z(),b.X(),b.Y(),b.Z()];let bi=-1,bd=1e9;ends.forEach((w,i)=>{let d1=0,d2=0;for(let k=0;k<6;k++){d1+=Math.abs(w[k]-u[k]);d2+=Math.abs(w[k]-u[(k+3)%6])}const d=Math.min(d1,d2);if(d<bd){bd=d;bi=i}});if(seen.has(bi))return;seen.add(bi);gaps++;gapE.add(bi);for(const x of[M.E[bi].a,M.E[bi].b])wy(x,'gap'+t.toFixed(2));let z=[M.E[bi].a,M.E[bi].b].filter(x=>!isFacet(x)&&A[x].area<small);if(!z.length)z=[M.E[bi].a,M.E[bi].b].filter(x=>!isFacet(x)&&A[x].area<big);if(z.length)nb.add(z.sort((x,y)=>(A[x].S.t==='plane')-(A[y].S.t==='plane')||A[x].area-A[y].area)[0])});
+  // a face turned inside out: it runs along a shared edge the same way as its neighbour does (the kernel only says so for the whole solid)
+  let flips=0;if(full&&![...nb].some(x=>!isFacet(x)&&A[x].area<big)){const use=new Map();each(s,E.TopAbs_FACE,sh=>{const f=oc.TopoDS.Face(sh),nm=[];each(sh,E.TopAbs_EDGE,x=>{const e=oc.TopoDS.Edge(x),c=new oc.BRepAdaptor_Curve(e),a=c.FirstParameter(),z=c.LastParameter(),k=[a,(a+z)/2,z].map(t=>{const p=c.Value(t);return[p.X(),p.Y(),p.Z()].map(v=>Math.round(v*1e5)).join()}).join(';');c.delete();nm.push([k,String(x.Orientation()).indexOf('REVERSED')>=0])});for(const[k,o]of nm){if(!use.has(k))use.set(k,[]);use.get(k).push([o,sh])}});
+   const n=new Map();for(const u of use.values())if(u.length===2&&u[0][0]===u[1][0]){flips++;for(const[,sh]of u){const r=nearName(sh,-1);if(r>=0)n.set(r,(n.get(r)||0)+1)}}
+   // the odd one out is the face with most of its edges running the wrong way
+   if(opts.trace){const dd=[];for(const[k,u]of use)if(u.length===2&&u[0][0]===u[1][0])dd.push(u.map(x=>{const r=nearName(x[1],-1);if(!A[r]||!('x' in{})){const g=new oc.GProp_GProps(),f=oc.TopoDS.Face(x[1]);oc.BRepGProp.SurfaceProperties(f,g,false,false);let nw=0;each(f,E.TopAbs_WIRE,()=>nw++);return r+':'+String(new oc.BRepAdaptor_Surface(f,true).GetType()).slice(8)+' '+g.Mass().toFixed(1)+' model '+(A[r]?A[r].area.toFixed(1)+' loops '+A[r].loops.map(l=>l.length):'')+' wires '+nw}return r+':'+(A[r].S.facet?'facet':A[r].S.t)+A[r].area.toFixed(1)}).join('/'));console.log('   FLIP',dd.join('  '))}const share=[...n].map(([r,c])=>[r,c/Math.max(1,A[r].loops.reduce((q,l)=>q+l.length,0))]).sort((a,b)=>b[1]-a[1]);const m=share.length?share[0][1]:0;for(const[r,q]of share)if(q>=.6*m){wy(r,'flipped');cul.add(r);if(!isFacet(r)&&A[r].area<big)nb.add(r);else for(const lp of A[r].loops)for(const e of lp){const X=M.E[e[0]],o=X.a===r?X.b:X.a;if(!isFacet(o)&&A[o].area<small)nb.add(o)}}}
+  // a large face with a crossing or a gap in its outline: never give the face up for that, redo just the edges concerned, a step closer to the mesh
+  let bumped=0;const bump=i=>{const k=M.eKeys[i];if(gapE.has(i)){/* pushing it to the mesh opened a gap: let it go to where the two surfaces really meet, once */if(!st.elv.has('s'+k)&&!A[M.E[i].a].S.facet&&!A[M.E[i].b].S.facet){st.elv.set('s'+k,1);st.elv.set(k,-1);bumped++}return}if(st.elv.has('s'+k))return;const l=st.elv.get(k)||M.E[i].lv||0;if(l<3&&!A[M.E[i].a].S.facet&&!A[M.E[i].b].S.facet){st.elv.set(k,l+1);bumped++}};
+  for(const r of cul)if(A[r]&&A[r].area>=big){const own=[];for(const lp of A[r].loops)for(const e of lp)own.push(e[0]);const x=own.filter(i=>M.crossE.includes(i));if(x.length)for(const i of x){bump(i);if(Math.max(st.elv.get(M.eKeys[i])||0,M.E[i].lv||0)>=3){/* as close to the mesh as it gets and still crossing: a tiny face squeezed in at its end is in the way */const vs=new Set([M.E[i].v0,M.E[i].v1]),z=new Set();for(const e of M.E)if(!e.dead&&(vs.has(e.v0)||vs.has(e.v1)))for(const q of[e.a,e.b])if(!isFacet(q)&&A[q].area<small)z.add(q);if(z.size){const q=[...z].reduce((a,b)=>A[a].area<A[b].area?a:b);nb.add(q);wy(q,'squeezed')}}}}
+  // every faulty large face climbs its own ladder of remedies, from the mildest up, at the same time as the small ones are dealt with
+  if(!st.strike)st.strike=new Map();{const low=new Map();for(let f=0;f<F;f++){const q=reg[f];if(cul.has(q)&&!low.has(q))low.set(q,f)}
+   for(const r of cul)if(A[r]&&A[r].area>=big){const k=low.get(r),n=(st.strike.get(k)||0)+1;st.strike.set(k,n);const own=new Set(),near=new Set();for(const lp of A[r].loops)for(const e of lp){own.add(e[0]);const X=M.E[e[0]],o=X.a===r?X.b:X.a;if(!isFacet(o)&&A[o].area<small*(n>3?1:.25))near.add(o)}
+     if(n<=2)for(const i of []){if(M.E[i].kind!=='line'||M.E[i].P.length>2)bump(i),n===2&&bump(i)}
+     else if(n<=4){for(const o of near)nb.add(o),wy(o,'beside')}
+     else if(A[r].area<tot*.02){nb.add(r);wy(r,'faulty')}}}
+  for(const i of gapE)if((A[M.E[i].a].area>=small&&A[M.E[i].b].area>=small)||st.elv.has(M.eKeys[i]))bump(i);
+  // two neighbours disagree along an edge: redo the much smaller one first, the bigger may be fine
+  const held=new Set();if(false)for(const i of gapE){const a=M.E[i].a,b=M.E[i].b;if(!nb.has(a)||!nb.has(b))continue;const[g,l]=A[a].area>A[b].area?[a,b]:[b,a];if(A[g].area>4*A[l].area&&![...(why.get(g)||[])].some(w=>w==='invalid'||w==='tangled'||w.startsWith('nomesh')||w==='squeezed'))held.add(g)}for(const g of held)nb.delete(g);
+  for(const f of M.faces)if((!only||only.has(f.r))&&!held.has(f.r)&&!nb.has(f.r)&&!cul.has(f.r)&&!(why.has(f.r)&&!f.S.facet&&[...why.get(f.r)].some(w=>w.startsWith('gap')||w==='far')&&false))okSig.add(f.sig);
+  for(const[r,v,i]of triNew)if(okSig.has(A[r].sig))triKeep.set(A[r].sig,{v,i});
+  if(rnd<21)nb=new Set([...nb].filter(x=>A[x].area<big||(why.get(x)&&why.get(x).has('faulty'))));nb=new Set([...nb].filter(x=>!isFacet(x)));
+  const gp=new oc.GProp_GProps();if(full)oc.BRepGProp.VolumeProperties(s,gp,false,false,false);const vol=full?gp.Mass():0;let tv=0;for(let i=0;i<I.length;i+=3){const a=I[i]*3,q=I[i+1]*3,c=I[i+2]*3;tv+=(V[a]*(V[q+1]*V[c+2]-V[q+2]*V[c+1])-V[a+1]*(V[q]*V[c+2]-V[q+2]*V[c])+V[a+2]*(V[q]*V[c+1]-V[q+1]*V[c]))/6}
   let ff=0,fa=0;for(const f of M.faces){const k=f.S.facet?'facet':f.S.t;kinds[k]=(kinds[k]||0)+1;if(f.S.facet){ff++;fa+=f.area}}
-  const volOK=Math.abs(tv-mvol)<.012*Math.abs(mvol)&&Math.abs(vol-mvol)<.012*Math.abs(mvol);const ok=valid&&solids===1&&inv===0&&volOK,score=(ok?0:1e6)+far*2e3+odd*400+gaps*100+nf;
-  const info={round:rnd+1,faces:nf,valid:ok,far,odd,worst,worstOut,gaps,gapMax:gmax,kinds,facetArea:fa/tot,volume:vol,tessVol:tv,meshVol:mvol,retry:nb.size,ms:Date.now()-T0};rounds.push(info);if(opts.log)opts.log(info);
-  if(!best||score<best.score)best={score,info,text,view:{verts:Float32Array.from(V),tris:Uint32Array.from(I),own:Int32Array.from(own),kind:Object.fromEntries(M.faces.map(f=>[f.r,f.S.facet?'facet':f.S.t]))}};
+  const volOK=Math.abs(tv-mvol)<.012*Math.abs(mvol)&&Math.abs(vol-mvol)<.012*Math.abs(mvol);{const l=[];try{const R=an.Result(s);const q=(R.get?R.get():R).Status();l.push(q.Size())}catch(e){}}const ok=valid&&solids===1&&inv===0&&volOK,score=(ok?0:1e6)+far*2e3+(odd+flips)*400+gaps*100+nf+(mg&&base&&(gaps>base.gaps||far>base.far||odd+flips>base.odd+base.flips||worst>(exactOn?LIM:Math.max(LIM*.95,base.worst*1.3)))?1e5:0)+(full?(offN=CurvedOff(M)).bad*.5-(sqOn?60:0)-(st.tidy?40:0)-(exactOn?1e3:0):0);
+  if(full&&!ok&&opts.log)opts.log({why:'whole',round:rnd+1,valid,solids,inv,volOK,vol,tv,mvol,nb:nb.size,cul:[...cul].map(r=>A[r]?A[r].S.t+A[r].area.toFixed(1):r)});const info={round:rnd+1,full,checked:only?only.size:M.faces.length,faces:nf,valid:ok,far,odd,flips,crossings:M.crossings,split:nf-(only?only.size:M.faces.length),worst,worstOut,gaps,gapMax:gmax,exact:exactOn?M.exact:undefined,squared:sqOn||undefined,offEdges:offN&&full?offN.bad:undefined,edges:offN&&full?offN.n:undefined,offMax:offN&&full?offN.max:undefined,kinds,facetArea:fa/tot,volume:vol,tessVol:tv,meshVol:mvol,retry:nb.size,bumped,ms:Date.now()-T0};rounds.push(info);if(opts.log)opts.log(info);if(opts.trace)opts.trace({rnd,text,why,A,nb,M,reg,mesh,st});
+  if(full&&(!best||score<best.score))best={score,info,text,M,tidy:!!st.tidy,raw:rawWas,elv:elvWas,view:{verts:Float32Array.from(V),tris:Uint32Array.from(I),own:Int32Array.from(own),kind:Object.fromEntries(M.faces.map(f=>[f.r,f.S.facet?'facet':f.S.t==='wrap'||f.S.t==='bsp'?'poly':f.S.t]))}};
   for(const o of[an,rd,gp])try{o.delete()}catch(e){}
-  if(!nb.size&&!ok){// nothing small to blame: look at the rejected faces themselves and what touches them
+  // the exact version has had its check: it is either the new best or it is dropped
+  if(exactOn){if(best.M===M)break;if(opts.log)opts.log({round:rnd+1,exactRejected:true,valid,worst,far,odd,flips,gaps,cul:[...cul].map(r=>A[r]?A[r].S.t+A[r].area.toFixed(1):r),why:[...why].map(([r,w])=>(A[r]?A[r].S.t+A[r].area.toFixed(1):r)+':'+[...w].join('+')).slice(0,20)});
+   // where the kernel objects, let the smaller neighbours give way too, and try again
+   let did=0;const lost=new Set([...cul,...[...why].filter(([,w])=>[...w].some(x=>x!=='beside')).map(x=>x[0])]);
+   // first suspect: a hairline face that was folded into this one
+   if(sl&&!plainTried&&exactN<7){const one=r=>{const q=sl.node.get(r);if(!q||!q.kids)return 0;return sl.split(r)};let n=0;for(const r of lost)n+=one(r);if(!n)for(const r of lost)if(A[r]&&A[r].area<big)for(const l of A[r].loops)for(const e of l){const X=M.E[e[0]],o=X.a===r?X.b:X.a;if(A[o]&&A[o].area<big&&!lost.has(o))n+=one(o)}if(n){exactN++;buildSrc();M=CurvedExact(mesh,exactSrc,tol,xOpt());for(const f of M.faces)f.sig='x'+f.r;needFull=true;continue}}
+   for(const r of lost){if(!A[r])continue;const z=new Set([r]);for(const l of A[r].loops)for(const e of l){z.add(M.E[e[0]].a);z.add(M.E[e[0]].b)}const c=[...z].filter(x=>A[x]&&!A[x].free&&!A[x].wide&&!xFree.has(x)).sort((x,y)=>(A[x].S.t==='plane')-(A[y].S.t==='plane')||A[x].area-A[y].area);for(const x of c.slice(0,exactN>2?3:1))if(A[x].area<big*4||x===r){xFree.add(x);did++}}
+   if(late)break;if(!did||++exactN>(plainTried?3:7)){if(plainTried||!sqOn){if(!settle())break;continue}/* the squared version does not hold: the same without squaring */plainTried=true;exactN=0;xFree.clear();sqOn=null;exactSrc=best.M}
+   M=CurvedExact(mesh,exactSrc,tol,xOpt());for(const f of M.faces)f.sig='x'+f.r;needFull=true;continue}
+  if(mg){// merging: whatever the kernel objects to goes back to its mesh borders first, then falls apart into the halves it was made of
+   if(late){if(!full)needFull=true;else break;continue}
+   const kids=r=>{const q=mg.node.get(r);return q&&q.kids},bl=new Set([...cul,...[...why].filter(([r,w])=>[...w].some(x=>x!=='beside'&&x!=='squeezed')).map(x=>x[0])]);let did=0;mR++;st.elv=new Map(elv0);const undo=(r,d)=>{for(const f of mg.node.get(r).fs)if(!raw0.has(f))st.raw.delete(f);return mg.split(r,d)};
+   const hitIt=r=>{let k=1e9;for(const f of mg.node.get(r).fs)if(f<k)k=f;const n=(mHit.get(k)||0)+1;mHit.set(k,n);did++;if(n<=(mR>4||mPass>1?1:2)&&mR<9){const rim=[];for(const l of A[r]?A[r].loops:[])for(const e of l)rim.push(...M.E[e[0]].P);if(rim.length&&mg.refit(r,rim))return}if(n<=2&&!st.raw.has(k)&&mR<9&&mPass<2){for(const f of mg.node.get(r).fs)st.raw.add(f);return}undo(r,mPass>1||mR>8?99:mR>6?4:n>3?3:n>2?2:1)};
+   for(const r of bl)if(kids(r))hitIt(r);
+   if(!did&&bl.size)for(const r of bl){const z=new Set();if(A[r])for(const l of A[r].loops)for(const e of l){const X=M.E[e[0]],q=X.a===r?X.b:X.a;if(kids(q))z.add(q)}const y=[...z].sort((a,b)=>A[a].area-A[b].area);for(const q of mR>5?y:y.slice(0,1)){undo(q,mPass>1||mR>8?99:1);did++}}
+   if(did&&mR<24){M=null;continue}
+   // another go from here, leaving out every pair that already failed; the whole solid is checked once, at the end
+   if(full&&ok&&best.M===M&&mPass<(opts.mpass||2)&&!late){mPass++;const nx=CurvedMerge(mesh,M,tol,{pt:opts.mpt||1.35,no:mNo});if(nx.made){raw0=new Set(best.raw);elv0=new Map(best.elv);st.raw=new Set(raw0);st.elv=new Map(elv0);base=best.info;mg=nx;st.fix=mg;mR=0;mHit=new Map();M=null;continue}}
+   if(!full){needFull=true;continue}
+   if(!ok&&!did&&mR<24){/* nobody to blame, yet not sound: undo a layer everywhere */for(const r of new Set(reg))if(kids(r)){undo(r,1);did++}if(did){M=null;continue}}
+   // last of all, let the small and freeform faces settle onto their edges
+   // last: square up (exact right angles, parallels, tangents) and make every edge exact, in one go: squaring alone opens small gaps that only the exact step closes
+   if(exactDone)break;
+   if(best.info.valid&&!late&&opts.exact!==false){post('Making every edge exact',.93);await tick();base=best.info;exactSrc=best.M;
+    if(opts.square!==false){st.raw=new Set(best.raw);st.elv=new Map(best.elv);st.even=true;st.tidy=true;/* hairline faces and stub edges are noise, and CAD programs trip over them */sl=CurvedMerge(mesh,best.M,tol,{slivers:true});buildSrc=()=>{st.fix=sl;const Mt=CurvedModel(mesh,c0,tol,st),sq=CurvedSquare(mesh,Mt,tol);if(opts.log)opts.log({round:rnd+1,slivers:sl.made,square:sq.stat});st.fix=CurvedSettle(mesh,Mt,tol,sq);sqOn=sq.stat;exactSrc=CurvedModel(mesh,c0,tol,st)};buildSrc()}
+    exactOn=true;if(opts.trace&&opts.src)opts.trace({round:rnd+1,src:1,mesh,reg:exactSrc.reg,M:exactSrc,A,nb:new Set(),why:new Map(),cul:new Set()});M=CurvedExact(mesh,exactSrc,tol,xOpt());for(const f of M.faces)f.sig='x'+f.r;needFull=true;continue}
+   break}
+  if(!full){if(!nb.size&&!bumped){needFull=true;rnd--;continue}}else if(!nb.size&&!bumped&&!ok){// nothing small to blame: look at the rejected faces themselves and what touches them
    const around=new Set();for(const r of cul)for(const lp of A[r].loops)for(const e of lp){const X=M.E[e[0]],o=X.a===r?X.b:X.a;if(!isFacet(o)&&A[o].area<big*(1+rnd))around.add(o)}
    for(const r of cul)if(!isFacet(r)&&!A[r].stuck)around.add(r);for(const r of around){const fs=[];for(let f=0;f<F;f++)if(reg[f]===r)fs.push(f);const wasRaw=fs.filter(f=>st.raw.has(f)).length>.5*fs.length;if(!wasRaw||(A[r].area<big&&S_t(A[r])))nb.add(r)}}
-  if(!nb.size||Date.now()-T0>(opts.maxMs||9e5))break;
+  if((!nb.size&&(!bumped||ok))||(full&&(late||stalled))){if(opts.merge===false||late||!best||!best.info.valid)break;
+   post('Merging faces that flow into each other',.9);await tick();raw0=new Set(best.raw);elv0=new Map(best.elv);st.raw=new Set(raw0);st.elv=new Map(elv0);mg=CurvedMerge(mesh,best.M,tol,{pt:opts.mpt||1,bw:opts.mbw||0,no:mNo});before=best.info.faces;base=best.info;if(!mg.made)break;st.fix=mg;lastPunish=null;M=null;needFull=false;continue}
+  M=null;
   // first offence: put the borders back on the mesh points; second: give the face up
-  const L=new Map();for(let f=0;f<F;f++)if(nb.has(reg[f])){if(!L.has(reg[f]))L.set(reg[f],[]);L.get(reg[f]).push(f)}
-  for(const[r,fs]of L){if(fs.filter(f=>st.raw.has(f)).length<=.5*fs.length){fs.forEach(f=>st.raw.add(f));continue}if(A[r].S.t==='poly')(fs.length<8||rnd>5?fs:[fs[fs.length>>1]]).forEach(f=>st.pbad.add(f));else fs.forEach(f=>st.bad.add(f))}
+  if(full){bestNb=1e9}
+  if(nb.size+bumped<bestNb){bestNb=nb.size+bumped;bestAt=rnd}
+  // the same faces again, unchanged: the last remedy did nothing, so take the next one now
+  {const k=[...nb].map(x=>A[x].sig).sort().join('#');same=k&&k===lastKey?same+1:0;lastKey=k;
+   if(same){if(!st.hard)st.hard=new Set();const ext=new Set(nb);if(same>1)for(const x of nb)for(const lp of A[x].loops)for(const e of lp){const X=M.E[e[0]],o=X.a===x?X.b:X.a;if(!isFacet(o)&&A[o].area<small*(same>2?1:.25))ext.add(o)}for(let f=0;f<F;f++)if(ext.has(reg[f])){st.raw.add(f);st.bad.add(f);st.pbad.add(f);st.hard.add(f)}}}
+  const punish=()=>{const L=new Map();for(let f=0;f<F;f++)if(nb.has(reg[f])){if(!L.has(reg[f]))L.set(reg[f],[]);L.get(reg[f]).push(f)}
+  for(const[r,fs]of L){if(fs.filter(f=>st.raw.has(f)).length<=.5*fs.length){fs.forEach(f=>st.raw.add(f));continue}if(A[r].S.t==='poly')(fs.length<8||rnd>20?fs:[fs[fs.length>>1]]).forEach(f=>st.pbad.add(f));else fs.forEach(f=>st.bad.add(f))}};punish();lastPunish={go:punish};
  }
  // final file through the kernel's own writer (adds the seams some CAD programs expect)
  post('Writing the STEP file',.98);await tick();
- oc.FS.writeFile('/cf.step',best.text);const rd=new oc.STEPControl_Reader();rd.ReadFile('/cf.step');rd.TransferRoots(new oc.Message_ProgressRange());const w=new oc.STEPControl_Writer();w.Transfer(rd.OneShape(),oc.STEPControl_StepModelType.STEPControl_AsIs,true,new oc.Message_ProgressRange());w.Write('/cfo.step');const data=oc.FS.readFile('/cfo.step');
+ oc.FS.writeFile('/cf.step',best.text);const rd=new oc.STEPControl_Reader();rd.ReadFile('/cf.step');noMend(oc,rd);rd.TransferRoots(new oc.Message_ProgressRange());const w=new oc.STEPControl_Writer();w.Transfer(rd.OneShape(),oc.STEPControl_StepModelType.STEPControl_AsIs,true,new oc.Message_ProgressRange());w.Write('/cfo.step');const data=oc.FS.readFile('/cfo.step');
  const r2=new oc.STEPControl_Reader();r2.ReadFile('/cfo.step');r2.TransferRoots(new oc.Message_ProgressRange());const s2=r2.OneShape();let sol=0;each(s2,E.TopAbs_SOLID,()=>sol++);const v2=new oc.BRepCheck_Analyzer(s2,true,false).IsValid()&&sol===1;
  for(const f of['/cf.step','/cfo.step'])try{oc.FS.unlink(f)}catch(e){}
- return{info:{...best.info,reread:v2},rounds,data:v2||!best.info.valid?data:new TextEncoder().encode(best.text),view:best.view,ms:Date.now()-T0}}
+ return{info:{...best.info,reread:v2,before:before||best.info.faces},rounds,data:(v2&&!best.info.exact)||!best.info.valid?data:new TextEncoder().encode(best.text),view:best.view,ms:Date.now()-T0}}
+
+// A looser fit can merge surfaces that should stay apart and leave no way to a sound solid: then tighten a little and try again.
+async function curvedSolve(oc,mesh,tol,post,opts){let best=null,t=tol;for(let k=0;k<3;k++){const o=await curvedTry(oc,typeof mesh==='function'?mesh(t):mesh,t,k&&post?(m,p)=>post(`Fit tightened to ${t.toFixed(3)} mm. ${m}`,p):post,{...opts,rounds:28});o.tol=t;o.asked=tol;const sc=x=>(x.info.valid?0:1e6)+(x.info.reread?0:500)+x.info.far*2e3+x.info.gaps*100+x.info.faces;if(!best||sc(o)<sc(best))best=o;if(o.info.valid)break;t*=.76}return best}
+
+
+</script>
+<script id="holdSrc" type="text/plain">
+
+// Does a STEP file hold up when it is worked on? Opens it the way a CAD program would, then cuts, drills and extrudes it.
+async function holdTest(oc,data,post){const T0=Date.now(),E=oc.TopAbs_ShapeEnum,tick=()=>new Promise(r=>setTimeout(r,0)),pr=()=>new oc.Message_ProgressRange();
+ const each=(s,t,fn)=>{const x=new oc.TopExp_Explorer(s,t,E.TopAbs_SHAPE);for(;x.More();x.Next())fn(x.Current());x.delete&&x.delete()},count=(s,t)=>{let n=0;each(s,t,()=>n++);return n};
+ const valid=s=>{const a=new oc.BRepCheck_Analyzer(s,true,false),v=a.IsValid();a.delete&&a.delete();return v},volF=s=>{const g=new oc.GProp_GProps();oc.BRepGProp.VolumeProperties(s,g,false,false,false);const m=g.Mass();g.delete();return m};
+ post('Opening the file',.02);await tick();
+ oc.FS.writeFile('/h.step',data);const rd=new oc.STEPControl_Reader();if(String(rd.ReadFile('/h.step')).indexOf('RetDone')<0)throw new Error('the CAD engine cannot read this file');rd.TransferRoots(pr());const s=rd.OneShape();try{oc.FS.unlink('/h.step')}catch(e){}
+ if(!s||s.IsNull())throw new Error('there is no shape in this file');
+ const copy=s=>new oc.BRepBuilderAPI_Copy(s,true,false).Shape(),vol=s0=>{const s=copy(s0);new oc.BRepMesh_IncrementalMesh(s,VT,false,.35,false);let v=0;each(s,E.TopAbs_FACE,x=>{const f=oc.TopoDS.Face(x),l=new oc.TopLoc_Location(),h=oc.BRep_Tool.Triangulation(f,l,0),t=h&&(h.get?h.get():h);if(!t||(h.IsNull&&h.IsNull())){miss++;return}const g=l.IsIdentity()?null:l.Transformation(),n=t.NbNodes(),P=new Float64Array(n*3+3),sg=String(f.Orientation()).indexOf('REVERSED')>=0?-1:1;for(let i=1;i<=n;i++){let p=t.Node(i);if(g)p=p.Transformed(g);P[i*3]=p.X();P[i*3+1]=p.Y();P[i*3+2]=p.Z()}for(let i=1,m=t.NbTriangles();i<=m;i++){const q=t.Triangle(i),a=q.Value(1)*3,b=q.Value(2)*3,c=q.Value(3)*3;v+=sg*(P[a]*(P[b+1]*P[c+2]-P[b+2]*P[c+1])-P[a+1]*(P[b]*P[c+2]-P[b+2]*P[c])+P[a+2]*(P[b]*P[c+1]-P[b+1]*P[c]))/6}});return v};let VT=.05,miss=0;
+ const out={solids:count(s,E.TopAbs_SOLID),faces:count(s,E.TopAbs_FACE),valid:valid(s),open:0,gap:0,gaps:0,tiny:0,slivers:0,tests:[]};
+ each(s,E.TopAbs_SHELL,x=>{if(!oc.BRep_Tool.IsClosed(x))out.open++});if(!count(s,E.TopAbs_SHELL))out.open=1;
+ {const at=new Map();each(s,E.TopAbs_EDGE,x=>{const e=oc.TopoDS.Edge(x);if(oc.BRep_Tool.Degenerated(e))return;const t=oc.BRep_Tool.Tolerance(e),c=new oc.BRepAdaptor_Curve(e),a=c.FirstParameter(),b=c.LastParameter(),P=[];for(let i=0;i<=8;i++){const p=c.Value(a+(b-a)*i/8);P.push([p.X(),p.Y(),p.Z()])}c.delete();let L=0;for(let i=0;i<8;i++)L+=Math.hypot(...[0,1,2].map(k=>P[i+1][k]-P[i][k]));const m=P[4],k=m.map(v=>v.toFixed(3)).join()+L.toFixed(3);if(at.has(k))return;at.set(k,1);out.gap=Math.max(out.gap,t);if(t>.0254)out.gaps++;if(L<.0254)out.tiny++});out.edges=at.size}
+ const flats=[];each(s,E.TopAbs_FACE,x=>{const f=oc.TopoDS.Face(x),g=new oc.GProp_GProps();oc.BRepGProp.SurfaceProperties(f,g,false,false);const a=Math.abs(g.Mass());g.delete();if(a<.01)out.slivers++;const S=new oc.BRepAdaptor_Surface(f,true);if(String(S.GetType()).indexOf('Plane')>=0){const d=S.Plane().Axis().Direction(),r=String(f.Orientation()).indexOf('REVERSED')>=0?-1:1;flats.push([a,f,[d.X()*r,d.Y()*r,d.Z()*r]])}S.delete&&S.delete()});flats.sort((a,b)=>b[0]-a[0]);
+ const bb=new oc.Bnd_Box();oc.BRepBndLib.AddOptimal(s,bb,false,false);const a=bb.CornerMin(),b=bb.CornerMax(),lo=[a.X(),a.Y(),a.Z()],hi=[b.X(),b.Y(),b.Z()],sz=hi.map((x,i)=>x-lo[i]),mn=Math.min(...sz),v0=Math.abs(vol(s));out.size=sz;out.vol=v0;
+ let h=3;const rnd=(p,q)=>{h=(h*1103515245+12345)%2147483648;return p+(q-p)*h/2147483648},pt=p=>new oc.gp_Pnt(p[0],p[1],p[2]),P=mn*.05+1;const jobs=[];
+ for(let n=0;n<9;n++){const k=n%3,u=lo[k]+sz[k]*[.27,.51,.76][Math.floor(n/3)]+rnd(-.03,.03)*sz[k];jobs.push({kind:'cut',k,at:u,mk:()=>{const p=lo.map(x=>x-P),q=hi.map(x=>x+P);p[k]=u;return new oc.BRepPrimAPI_MakeBox(pt(p),pt(q)).Shape()}})}
+ for(let n=0;n<9;n++){const k=n%3,c=lo.map((x,i)=>rnd(x+.12*sz[i],hi[i]-.12*sz[i])),r=Math.max(.02*mn,Math.min(rnd(1.5,4),.12*mn)),d=[0,0,0];d[k]=1;const at=c.slice();c[k]=lo[k]-P;jobs.push({kind:'drill',k,at,r,mk:()=>new oc.BRepPrimAPI_MakeCylinder(new oc.gp_Ax2(pt(c),new oc.gp_Dir(d[0],d[1],d[2])),r,sz[k]+2*P).Shape()})}
+ const up=Math.max(.5,Math.min(3,.05*mn));for(const[ar,f,d]of flats.slice(0,4))jobs.push({kind:'extrude',area:ar,mk:()=>new oc.BRepPrimAPI_MakePrism(f,new oc.gp_Vec(d[0]*up,d[1]*up,d[2]*up),true,true).Shape()});
+ for(let i=0;i<jobs.length;i++){const j=jobs[i];post(`Test ${i+1} of ${jobs.length}: ${{cut:'cutting',drill:'drilling',extrude:'extruding a face'}[j.kind]}`,.1+.88*i/jobs.length);await tick();if(Date.now()-T0>24e4){out.cutShort=jobs.length-i;break}
+  const t={kind:j.kind,axis:'XYZ'[j.k],at:j.at,r:j.r,area:j.area,res:'bad',why:''};try{const w=j.mk();let c,off=0;
+   if(j.kind==='extrude'){const B=new oc.BRepAlgoAPI_Fuse(copy(s),w,pr());c=B.Shape();const v=vol(c);off=!(v>v0*(1-4e-3)&&v<v0+j.area*up*1.02+v0*4e-3)}
+   else{c=new oc.BRepAlgoAPI_Cut(copy(s),w,pr()).Shape();const m=new oc.BRepAlgoAPI_Common(copy(s),j.mk(),pr()).Shape();t.dv=(vol(c)+vol(m))/v0-1;t.c=vol(c)/v0;off=!(Math.abs(t.dv)<4e-3)}
+   if(!count(c,E.TopAbs_SOLID)&&Math.abs(vol(c))>1e-6*v0){t.why='no solid left'}
+   else if(valid(c))t.res='clean';else{const fx=new oc.ShapeFix_Shape(c);fx.Perform(pr());if(valid(fx.Shape()))t.res='fixed';else t.why='broken faces'}
+   if(off&&t.res!=='bad'){t.res='bad';t.why='volume does not add up'}}catch(e){t.why='the engine gave up: '+String((e&&e.message)||e).slice(0,80);if(/abort|memory|unreachable|table index/i.test(t.why)){out.tests.push(t);out.cutShort=jobs.length-i-1;break}}out.tests.push(t)}
+ const n=r=>out.tests.filter(t=>t.res===r).length;out.clean=n('clean');out.fixed=n('fixed');out.bad=n('bad');out.sound=out.valid&&out.solids>=1&&!out.open;out.ms=Date.now()-T0;return out}
 
 
 </script>
@@ -10093,7 +10477,7 @@ Sd.Ba(),H.Jc=!1,Module.onRuntimeInitialized?.(),Aa())}());;return Module}export 
   /* ---------------- session log ---------------- */
   // Numbers and text only (no scan geometry): what you did, what each stage took, what came out, what went wrong, and how
   // the page itself behaved (frame times, resizes, long freezes). Save it from the Session log card and send it along.
-  const APP_VERSION = "v104";
+  const APP_VERSION = "v105";
   { const vb = document.getElementById("verBadge"); if (vb) vb.textContent = APP_VERSION; }
   const Log = (() => {
     const MAX = 700, KEY = "m2s-log", ev = [], T0 = performance.now(), started = new Date();
@@ -11573,6 +11957,7 @@ self.onmessage = (e) => {
       const o = state.origInfo; Log.add("load", { name: label, tris: nF, verts: V0.length / 3, size: mx.map((x, i) => +(x - mn[i]).toFixed(2)), meanEdge: +(s / Math.max(c, 1)).toFixed(3), closed: o.closed, open: o.open, nonman: o.nonman, flipped: o.flipped, units: unit() }); } catch (e) { /* logging only */ } state.result = null; state.pts = []; state.threads = []; state.thread = null; state.cyl = null; threadMsg("", ""); resetGroups();
     $("partName").value = name; $("fname").textContent = label;
     renderAll(true);
+    if ($("curSkip") && $("curSkip").checked) { busy(false); $("curStatus").textContent = "Loaded. Set the fit and click Build curved faces. (Run clean-up above still works if you want the normal method.)"; $("curCard").scrollIntoView({ block: "nearest" }); return; }
     await runPipeline();
   }
 
@@ -12456,22 +12841,26 @@ self.onmessage = async (e) => {
     const oc = await (await import(url)).default({ locateFile: () => URL.createObjectURL(new Blob([d.wasm], { type: "application/wasm" })), print: () => {}, printErr: () => {} });
     post("Repairing the mesh", 0.02);
     const steps = [{ op: "islands", pct: 1 }, { op: "holes", maxEdges: 200, repair: true, gap: Math.max(0.05, d.tol) }];
-    if (d.mesh.tris.length / 3 > 15000) steps.push({ op: "simplify", target: 0, tol: d.tol * 0.5, lockBox: true, sharpDeg: 40 });
-    const r = Core.runPipeline(d.mesh, steps, (st, p) => post(st === "simplify" ? "Thinning out triangles" : "Repairing the mesh", 0.03));
-    if (!Core.analyze(r.mesh).closed) throw new Error("the scan could not be closed into a solid. Fix its open edges first (see the Open edges marker)");
-    const o = await curvedSolve(oc, r.mesh, d.tol, post, { name: d.name });
+    const meshAt = (t) => {
+      const st2 = steps.slice(); if (d.mesh.tris.length / 3 > 15000) st2.push({ op: "simplify", target: 0, tol: t * 0.5, lockBox: true, sharpDeg: 40 });
+      const r = Core.runPipeline(d.mesh, st2, (st, p) => post(st === "simplify" ? "Thinning out triangles" : "Repairing the mesh", 0.03)); ref = r.reference || ref; { const q = (r.report || []).find((x) => x.op === "islands"); if (q && q.after < q.before) lost = q.note; const h = (r.report || []).find((x) => x.op === "holes"); if (h && h.ok) mended = h.note || ""; }
+      if (!Core.analyze(r.mesh).closed) throw new Error("the scan could not be closed into a solid. Fix its open edges first (see the Open edges marker)");
+      return r.mesh;
+    };
+    let ref = null, lost = "", mended = ""; const was = Core.analyze(d.mesh), before = { open: was.open, nonman: was.nonman, flipped: was.flipped };
+    const o = await curvedSolve(oc, meshAt, d.tol, post, { name: d.name, merge: d.merge });
     // against the scan as it was loaded, not the thinned copy: how far each of its points is from the new faces
-    const g = Core.buildGrid({ verts: Float64Array.from(o.view.verts), tris: o.view.tris }), S = r.reference || d.mesh, n = S.verts.length / 3, step = Math.max(1, Math.floor(n / 60000)), ds = [];
+    const g = Core.buildGrid({ verts: Float64Array.from(o.view.verts), tris: o.view.tris }), S = ref || d.mesh, n = S.verts.length / 3, step = Math.max(1, Math.floor(n / 60000)), ds = [];
     for (let i = 0; i < n; i += step) ds.push(Math.abs(Core.signedDist(g, S.verts[i*3], S.verts[i*3+1], S.verts[i*3+2], null)));
     ds.sort((a, b) => a - b); const q = (x) => ds[Math.min(ds.length - 1, Math.floor(ds.length * x))];
-    self.postMessage({ done: true, info: o.info, rounds: o.rounds, data: o.data, view: o.view, ms: o.ms, tris: d.mesh.tris.length / 3, scan: { p50: q(0.5), p95: q(0.95), p99: q(0.99), max: ds[ds.length - 1] } });
+    self.postMessage({ done: true, info: o.info, rounds: o.rounds, data: o.data, view: o.view, ms: o.ms, used: o.tol, lost, mended, before, tris: d.mesh.tris.length / 3, scan: { p50: q(0.5), p95: q(0.95), p99: q(0.99), max: ds[ds.length - 1] } });
   } catch (err) { self.postMessage({ error: String((err && err.message) || err) }); }
 };`;
   let curWorker = null, ocWasm = null;
   function curvedReset() {
     if (curWorker) { curWorker.terminate(); curWorker = null; }
     if (state.curved && state.curved.geo) { state.curved.geo.g.dispose(); state.curved.geo.e.dispose(); }
-    state.curved = null; $("curReport").textContent = ""; $("curStatus").textContent = ""; $("curSave").hidden = true; $("curRun").disabled = false; $("curStop").hidden = true;
+    state.curved = null; $("curReport").textContent = ""; $("curStatus").textContent = ""; $("curSave").hidden = true; $("holdRun").disabled = true; $("curRun").disabled = false; $("curStop").hidden = true;
   }
   function curvedGeo() {
     const c = state.curved; if (c.geo) return c.geo;
@@ -12489,32 +12878,87 @@ self.onmessage = async (e) => {
   async function curvedRun() {
     if (!state.original) return;
     const tol = inMM("curTol", 0.1), name = ($("partName").value.trim().replace(/[^A-Za-z0-9_-]+/g, "_") || "part").slice(0, 60);
+    if (tol > 0.7) { const el = $("curStatus"); el.className = "status err"; el.textContent = `A fit of ±${$("curTol").value} ${unit()} is far too loose (is it meant to be ${unit() === "in" ? "0.003 in" : "0.08 mm"}?). Lower it and try again.`; return; }
     curvedReset(); $("curRun").disabled = true; $("curStop").hidden = false; const say = (m, k) => { const el = $("curStatus"); el.textContent = m; el.className = "status" + (k ? " " + k : ""); };
     say("Loading the CAD engine…"); await new Promise((r) => setTimeout(r, 30));
     try {
       ocWasm = await getOcWasm((m) => say(m)); if (!ocWasm) throw new Error("the CAD engine did not load");
       const w = curWorker = new Worker(URL.createObjectURL(new Blob([CURVED_WORKER], { type: "text/javascript" }))), t0 = performance.now();
       Log.add("curved-start", { tol, tris: state.original.tris.length / 3 });
-      const r = await new Promise((res, rej) => { w.onmessage = (e) => { const m = e.data; if (m.progress) say(`${m.progress.msg}… ${Math.round((m.progress.p || 0) * 100)}% · ${Math.round((performance.now() - t0) / 1000)} s`); else if (m.error) rej(new Error(m.error)); else res(m); }; w.onerror = (e) => rej(new Error(e.message || "the worker stopped")); w.postMessage({ mesh: state.original, tol, name, glue: document.getElementById("ocGlue").textContent, wasm: ocWasm }); });
+      const r = await new Promise((res, rej) => { w.onmessage = (e) => { const m = e.data; if (m.progress) say(`${m.progress.msg}… ${Math.round((m.progress.p || 0) * 100)}% · ${Math.round((performance.now() - t0) / 1000)} s`); else if (m.error) rej(new Error(m.error)); else res(m); }; w.onerror = (e) => rej(new Error(e.message || "the worker stopped")); w.postMessage({ mesh: state.original, tol, name, merge: $("curMerge").checked, glue: document.getElementById("ocGlue").textContent, wasm: ocWasm }); });
       w.terminate(); curWorker = null; state.curved = { ...r, name, tol };
       const i = r.info, u = unit(), k = u === "in" ? 4 : 3, d = (x) => L(x).toFixed(k) + " " + u, kd = i.kinds, li = (t, cls) => { const el = document.createElement("li"), sp = document.createElement("span"); sp.className = "note " + (cls || ""); sp.textContent = t; el.appendChild(sp); $("curReport").appendChild(el); };
       Log.add("curved-done", { info: i, scan: r.scan, ms: r.ms, rounds: r.rounds.length });
       say(i.valid ? `Done in ${Math.round((performance.now() - t0) / 1000)} s: valid closed solid.` : "Finished, but the CAD engine still finds problems in this solid. You can save it to look at, but do not rely on it.", i.valid ? "good" : "err");
-      li(`${fmt(r.tris)} triangles became ${fmt(i.faces)} faces`, "ok");
-      li([[kd.plane, "flat"], [kd.cyl, "cylinder"], [kd.cone, "cone"], [kd.sph, "sphere"], [kd.poly, "smooth blend"]].filter((x) => x[0]).map((x) => `${x[0]} ${x[1]}${x[0] > 1 && x[1] !== "flat" ? "s" : ""}`).join(", ") + (kd.facet ? `; ${fmt(kd.facet)} small facets left (${(i.facetArea * 100).toFixed(1)}% of the surface)` : "; no facets left"));
+      li(`${fmt(r.tris)} triangles became ${fmt(i.faces)} faces${i.before > i.faces ? ` (${fmt(i.before)} before merging connected ones)` : ""}`, "ok");
+      li([[kd.plane, "flat"], [kd.cyl, "cylinder"], [kd.cone, "cone"], [kd.sph, "sphere"], [(kd.poly || 0) + (kd.wrap || 0) + (kd.bsp || 0), "smooth blend"]].filter((x) => x[0]).map((x) => `${x[0]} ${x[1]}${x[0] > 1 && x[1] !== "flat" ? "s" : ""}`).join(", ") + (kd.facet ? `; ${fmt(kd.facet)} small facets left (${(i.facetArea * 100).toFixed(1)}% of the surface)` : "; no facets left"));
       li(`Scan to new faces: typical ${d(r.scan.p50)}, 95% within ${d(r.scan.p95)}, worst ${d(r.tris <= 15000 ? i.worst : r.scan.max)}`);
       li(`Volume change ${((i.volume / i.meshVol - 1) * 100).toFixed(2)}%`);
       if (i.odd) li(`${i.odd} small face${i.odd > 1 ? "s have" : " has"} a tangled outline and may import badly in Fusion`, "bad");
+      { const b = r.before || {}, n = (b.open || 0) + (b.nonman || 0) + (b.flipped || 0), w = [b.open && `${fmt(b.open)} open edge${b.open === 1 ? "" : "s"}`, b.nonman && `${fmt(b.nonman)} edge${b.nonman === 1 ? "" : "s"} where the model touches itself`, b.flipped && `${fmt(b.flipped)} flipped edge${b.flipped === 1 ? "" : "s"}`].filter(Boolean).join(", ");
+        if (n) li(i.valid ? `Closed before building: the loaded mesh had ${w}. The curved solid is fully closed` : `The loaded mesh had ${w}. They were repaired before building`, i.valid ? "good" : ""); }
+      if (r.lost) li(`${r.lost} before building. If your file has more than one body, only the main one is here`, "bad");
+      if (r.used < tol * 0.99) li(`±${d(tol)} did not give a sound solid, so the fit was tightened to ±${d(r.used)}`);
+      if (i.exact) li(`Edges made exact for CAD: ${i.edges - i.offEdges} of ${i.edges} edges sit on both their faces. Flats and walls squared up. Many extrudes and cuts work in Fusion, but not every one`, "ok");
+      else if (i.edges) li(`This part could not be made exact, so it may resist some extrudes and cuts: ${i.edges - i.offEdges} of ${i.edges} edges sit within ${d(0.02)} of both their faces, the furthest is ${d(i.offMax)} off`, "bad");
+      if (i.valid && !i.reread) li("The CAD engine built this solid, but did not pass its own saved copy. Run the stress test before relying on it.", "bad");
       if (i.gaps) li(`${i.gaps} edge${i.gaps > 1 ? "s" : ""} with a gap up to ${d(i.gapMax)}: check there first in Fusion`, "bad");
       li("Orange cylinders, blue flats, purple cones, green spheres, pink blends, grey facets.");
-      $("curSave").hidden = false; state.view = "curved"; render(false);
+      $("curSave").hidden = false; $("holdRun").disabled = !!holdWorker; $("holdReport").textContent = ""; $("holdStatus").textContent = ""; state.view = "curved"; render(false);
     } catch (e) { say("Could not build it: " + (e.message || e), "err"); Log.add("error", { where: "curved", msg: String(e && e.message || e) }); }
     finally { $("curRun").disabled = false; $("curStop").hidden = true; }
   }
+  /* stress test */
+  const HOLD_WORKER = document.getElementById("holdSrc").textContent + `
+self.onmessage = async (e) => {
+  const d = e.data, post = (msg, p) => self.postMessage({ progress: { msg, p } });
+  try {
+    post("Loading the CAD engine", 0.01);
+    const oc = await (await import(URL.createObjectURL(new Blob([d.glue], { type: "text/javascript" })))).default({ locateFile: () => URL.createObjectURL(new Blob([d.wasm], { type: "application/wasm" })), print: () => {}, printErr: () => {} });
+    self.postMessage({ done: true, res: await holdTest(oc, d.data, post) });
+  } catch (err) { self.postMessage({ error: String((err && err.message) || err) }); }
+};`;
+  let holdWorker = null, holdEnd = null;
+  async function loadWasm() { if (!ocWasm) { ocWasm = await getOcWasm((m) => { const el = $("holdStatus"); if (el) el.textContent = m; }); } if (!ocWasm) throw new Error("the CAD engine did not load"); return ocWasm; }
+  function holdLi(t, cls) { const el = document.createElement("li"), sp = document.createElement("span"); sp.className = "note " + (cls || ""); sp.textContent = t; el.appendChild(sp); $("holdReport").appendChild(el); }
+  function holdVerdict(r) {
+    if (!r.sound) return ["Not ready: this is not a sound closed solid.", "bad"];
+    const n = r.tests.length; if (!n) return ["The solid is sound, but no test finished.", "bad"];
+    if (r.cutShort) return [`Sound solid. Ran out of time: ${r.clean + r.fixed} of ${n} finished tests held up, ${r.cutShort} not run.`, r.bad ? "bad" : ""];
+    if (!r.bad) return [r.fixed ? `Holds up: all ${n} tests worked, ${r.fixed} after a standard repair.` : `Holds up: all ${n} tests came back clean.`, "ok"];
+    return [r.bad <= n * 0.15 ? `Mostly holds up: ${n - r.bad} of ${n} tests worked, ${r.bad} failed.` : `Fragile: ${r.bad} of ${n} tests failed. Expect trouble when you edit it.`, "bad"];
+  }
+  async function holdRun(list) {
+    if (holdWorker) return; const say = (m, k) => { const el = $("holdStatus"); el.textContent = m; el.className = "status" + (k ? " " + k : ""); };
+    $("holdReport").textContent = ""; $("holdStop").hidden = false; $("holdRun").disabled = $("holdPick").disabled = true; let stop = false, doneN = 0;
+    try {
+      const wasm = await loadWasm(), glue = document.getElementById("ocGlue").textContent;
+      for (const it of list) {
+        const pre = list.length > 1 ? `${it.name} (${doneN + 1} of ${list.length}): ` : "", t0 = performance.now(); let r;
+        try {
+          const data = it.data || new Uint8Array(await it.file.arrayBuffer());
+          r = await new Promise((res, rej) => { const w = holdWorker = new Worker(URL.createObjectURL(new Blob([HOLD_WORKER], { type: "text/javascript" }))); holdEnd = () => { stop = true; rej(new Error("stopped")); }; w.onmessage = (e) => { const m = e.data; if (m.progress) say(`${pre}${m.progress.msg}… ${Math.round(m.progress.p * 100)}% · ${Math.round((performance.now() - t0) / 1000)} s`); else if (m.error) rej(new Error(m.error)); else res(m.res); }; w.onerror = (e) => rej(new Error(e.message || "the worker stopped")); w.postMessage({ data, glue, wasm }); });
+        } catch (e) { if (!stop) { holdLi(`${it.name}: could not be tested (${e.message || e})`, "bad"); Log.add("error", { where: "stress-test", msg: String(e && e.message || e) }); } }
+        if (holdWorker) holdWorker.terminate(); holdWorker = null; if (stop) break; doneN++; if (!r) continue;
+        const u = unit(), k = u === "in" ? 4 : 3, d = (x, q) => L(x).toFixed(q === undefined ? k : q) + " " + u, [v, c] = holdVerdict(r);
+        Log.add("stress-test", { ...r, tests: r.tests.map((t) => [t.kind, t.axis, t.res, t.why].join(" ")) });
+        holdLi((list.length > 1 || it.file ? it.name + ": " : "") + v, c);
+        const bits = []; if (!r.valid) bits.push("the engine finds faulty faces"); if (r.open) bits.push("it is not closed"); if (r.solids !== 1) bits.push(`${r.solids} solid bodies`); if (r.tiny) bits.push(`${r.tiny} edge${r.tiny > 1 ? "s" : ""} shorter than ${d(0.0254)}`); if (r.slivers) bits.push(`${r.slivers} speck-sized face${r.slivers > 1 ? "s" : ""}`);
+        holdLi(`${fmt(r.faces)} faces, ${r.solids === 1 ? "one solid" : r.solids + " solids"}, largest mismatch between a face and its edge ${d(r.gap)}${bits.length ? ". Also: " + bits.join(", ") : ""}`);
+        for (const t of r.tests.filter((t) => t.res === "bad").slice(0, 6)) holdLi(`Failed: ${t.kind === "cut" ? `cut across ${t.axis} at ${d(t.at, 2)}` : t.kind === "drill" ? `hole along ${t.axis} at ${"XYZ".split("").map((a, i) => a === t.axis ? null : `${a} ${d(t.at[i], 2)}`).filter(Boolean).join(", ")}` : "extruding a large flat face"} (${t.why})`);
+      }
+      say(stop ? "Stopped." : `Done${list.length > 1 ? `: ${doneN} files tested` : ""}.`, stop ? "" : "good");
+    } catch (e) { say("Could not run the test: " + (e.message || e), "err"); }
+    finally { holdWorker = null; holdEnd = null; $("holdStop").hidden = true; $("holdPick").disabled = false; $("holdRun").disabled = !(state.curved && state.curved.data); }
+  }
+  $("holdRun").addEventListener("click", () => { const c = state.curved; if (c) holdRun([{ name: c.name, data: c.data }]); });
+  $("holdPick").addEventListener("click", () => $("holdFile").click());
+  $("holdFile").addEventListener("change", (e) => { const l = [...e.target.files].map((file) => ({ name: file.name, file })); e.target.value = ""; if (l.length) holdRun(l); });
+  $("holdStop").addEventListener("click", () => { if (holdEnd) holdEnd(); });
   $("curRun").addEventListener("click", curvedRun);
   $("curStop").addEventListener("click", () => { curvedReset(); $("curStatus").textContent = "Stopped."; });
   $("curSave").addEventListener("click", () => { const c = state.curved; if (!c) return; const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([c.data], { type: "application/step" })); a.download = c.name + "_curved.step"; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); });
-  { let was = unit(); const sync = () => { const now = unit(); if (now !== was) { $("curTol").value = String(+(+$("curTol").value * MM[was] / MM[now]).toPrecision(3)); was = now; } $("curUnit").textContent = now; }; $("unitsIn").addEventListener("change", () => setTimeout(sync, 0)); setInterval(sync, 1000); }
+  { let was = "mm"; const sync = () => { const now = unit(); if (now !== was) { $("curTol").value = String(+(+$("curTol").value * MM[was] / MM[now]).toPrecision(3)); was = now; } $("curUnit").textContent = now; }; $("unitsIn").addEventListener("change", () => setTimeout(sync, 0)); setInterval(sync, 1000); sync(); }
 
   /* ---------------- wiring ---------------- */
   $("file").addEventListener("change", (e) => handleFile(e.target.files[0]));
