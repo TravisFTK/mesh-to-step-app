@@ -245,7 +245,7 @@ table.cmp td.d-warn { color: var(--warn); font-weight: 500; }
   <header class="brand">
     <h1>Stepper</h1>
     <span class="tag">scan → clean → review → STEP</span>
-    <span class="ver" id="verBadge" title="Version of this copy of the app">v101</span>
+    <span class="ver" id="verBadge" title="Version of this copy of the app">v102</span>
     <button type="button" class="primary" id="runTop" title="Same as Run clean-up in section 2">Run clean-up</button>
     <button type="button" class="primary" id="exportTop" title="Same as the Export button in the export section">Export STEP (.zip)</button>
     <button type="button" class="primary" id="exportStepTop" title="Saves just the .step file (no zip, no cleaned STL)">Export STEP only</button>
@@ -10093,7 +10093,7 @@ Sd.Ba(),H.Jc=!1,Module.onRuntimeInitialized?.(),Aa())}());;return Module}export 
   /* ---------------- session log ---------------- */
   // Numbers and text only (no scan geometry): what you did, what each stage took, what came out, what went wrong, and how
   // the page itself behaved (frame times, resizes, long freezes). Save it from the Session log card and send it along.
-  const APP_VERSION = "v101";
+  const APP_VERSION = "v102";
   { const vb = document.getElementById("verBadge"); if (vb) vb.textContent = APP_VERSION; }
   const Log = (() => {
     const MAX = 700, KEY = "m2s-log", ev = [], T0 = performance.now(), started = new Date();
@@ -12290,9 +12290,10 @@ Make a text file called watch_folder.txt inside the MeshToStepWatcher folder wit
               if (round === 5) { const last = await healWithOC(cur.chunks.join(""), st, true); okRep = !!last.validBefore; }
             }
             // 1b2) no single face is named: clean up detached pieces and pinch points, then look for the one or two faces with holes the kernel dislikes (cheap checks, a handful at most), before giving flat faces up wholesale
-            if (!okRep && lastBad === 0 && wFe && state.crossMode !== "full") {
+            if (!okRep && lastBad === 0 && wFe && state.crossMode !== "full" && res.faces <= 20000) {
+              const t0c = performance.now();   // each check re-reads the whole file: on a big part give up after two minutes and use the gentle or strict fix instead
               try {
-                const test = async (ro, label) => { const w = await new Promise((ok) => setTimeout(() => ok(writeNow({ ...wFe, regionOf: ro })), 30)); const c = await healWithOC(w.chunks.join(""), st, true); Log.add("export", { stage: "culprit-check", what: label, valid: !!c.validBefore, faces: w.faces }); return c.validBefore && w.closed ? w : null; };
+                const test = async (ro, label) => { if (performance.now() - t0c > 120000) return null; const w = await new Promise((ok) => setTimeout(() => ok(writeNow({ ...wFe, regionOf: ro })), 30)); const c = await healWithOC(w.chunks.join(""), st, true); Log.add("export", { stage: "culprit-check", what: label, valid: !!c.validBefore, faces: w.faces }); return c.validBefore && w.closed ? w : null; };
                 const dropAll = (ro, set) => { const r2 = Int32Array.from(ro); for (let t = 0; t < r2.length; t++) if (set.has(r2[t])) r2[t] = -1; return r2; };
                 st("OpenCascade rejected the solid without naming a face; cleaning up detached pieces…");
                 const cl = Features.cleanRegions(wMesh, wFe.regionOf);
