@@ -245,7 +245,7 @@ table.cmp td.d-warn { color: var(--warn); font-weight: 500; }
   <header class="brand">
     <h1>Stepper</h1>
     <span class="tag">scan → clean → review → STEP</span>
-    <span class="ver" id="verBadge" title="Version of this copy of the app">v103</span>
+    <span class="ver" id="verBadge" title="Version of this copy of the app">v104</span>
     <button type="button" class="primary" id="runTop" title="Same as Run clean-up in section 2">Run clean-up</button>
     <button type="button" class="primary" id="exportTop" title="Same as the Export button in the export section">Export STEP (.zip)</button>
     <button type="button" class="primary" id="exportStepTop" title="Saves just the .step file (no zip, no cleaned STL)">Export STEP only</button>
@@ -10093,7 +10093,7 @@ Sd.Ba(),H.Jc=!1,Module.onRuntimeInitialized?.(),Aa())}());;return Module}export 
   /* ---------------- session log ---------------- */
   // Numbers and text only (no scan geometry): what you did, what each stage took, what came out, what went wrong, and how
   // the page itself behaved (frame times, resizes, long freezes). Save it from the Session log card and send it along.
-  const APP_VERSION = "v103";
+  const APP_VERSION = "v104";
   { const vb = document.getElementById("verBadge"); if (vb) vb.textContent = APP_VERSION; }
   const Log = (() => {
     const MAX = 700, KEY = "m2s-log", ev = [], T0 = performance.now(), started = new Date();
@@ -12311,14 +12311,14 @@ Make a text file called watch_folder.txt inside the MeshToStepWatcher folder wit
                         if (!reduced) for (let i = 0; i < set.length && budget > 0; i += chunk) { const comp = set.slice(0, i).concat(set.slice(i + chunk)); if (comp.length && comp.length < set.length) { budget--; if (await test(dropAll(ro, new Set(comp)), "subset " + comp.length)) { set = comp; gran = Math.max(gran - 1, 2); reduced = true; break; } } }
                         if (!reduced) { if (gran >= set.length) break; gran = Math.min(set.length, gran * 2); }
                       }
-                      hit = await test(dropAll(ro, new Set(set)), "culprit " + set.length); how = set.length + " face" + (set.length === 1 ? "" : "s") + " with holes";
+                      hit = await test(dropAll(ro, new Set(set)), "culprit " + set.length); how = set.length + " face" + (set.length === 1 ? "" : "s");
                       if (hit) demoted = set.length;
                     }
                   }
                 }
                 if (hit) {
                   cur = hit; fe2 = wFe; okRep = true; Log.add("export", { stage: "culprit-found", how, faces: hit.faces });
-                  culpritNote = ` Checked by OpenCascade: it rejected the solid without naming a face, so ${how === "cleanup" ? "small detached pieces of faces were" : how + " (the cause) went"} turned back into triangles and every other flat face stayed whole. It now passes.`;
+                  culpritNote = ` Checked by OpenCascade: it rejected the solid without naming a face, so ${how === "cleanup" ? "small detached pieces of faces were" : "the cause (" + how + ") was"} turned back into triangles and every other flat face stayed whole. It now passes.`;
                 }
               } catch (e) { Log.add("error", { where: "culprit-search", msg: (e && e.message) || String(e) }); }
             }
