@@ -397,8 +397,8 @@ table.cmp td.d-warn { color: var(--warn); font-weight: 500; }
 
     <section class="card" aria-labelledby="h-cur" id="curCard" style="border:2px solid #d98324">
       <h2 id="h-cur">Test · Clean curved faces</h2>
-      <p class="hint">New method. Works from the original scan, not from the clean-up above: measures the surfaces, builds true flats, cylinders, cones and smooth faces with any outline, then has the CAD engine check the solid and redo what it rejects. Allow a few minutes on a complex part.</p>
-      <label class="params" for="curTol">Fit within ±<input class="n" type="number" id="curTol" value="0.1" min="0.0001" step="any"><span class="unit" id="curUnit">mm</span></label>
+      <p class="hint">New method. Works from the original scan, not from the clean-up above, and tries a few nearby fits at once: measures the surfaces, builds true flats, cylinders, cones and smooth faces with any outline, then has the CAD engine check the solid and redo what it rejects. Allow a few minutes on a complex part.</p>
+      <label class="params" for="curTol">Fit within ±<input class="n" type="number" id="curTol" value="0.08" min="0.0001" step="any"><span class="unit" id="curUnit">mm</span></label>
       <p class="hint">Clean STL: about 0.003 in (0.08 mm). Raw scan: about 0.006 in (0.15 mm). Set it a bit above your scan's noise.</p>
       <label class="params"><input type="checkbox" id="curSkip"> Skip the normal clean-up when a file loads (this method doesn't use it; big parts open much faster)</label>
       <label class="params"><input type="checkbox" id="curMerge" checked> Merge connected faces (joins neighbours that flow into each other into one face; builds take about a third to two thirds longer)</label>
@@ -10477,7 +10477,7 @@ Sd.Ba(),H.Jc=!1,Module.onRuntimeInitialized?.(),Aa())}());;return Module}export 
   /* ---------------- session log ---------------- */
   // Numbers and text only (no scan geometry): what you did, what each stage took, what came out, what went wrong, and how
   // the page itself behaved (frame times, resizes, long freezes). Save it from the Session log card and send it along.
-  const APP_VERSION = "v105";
+  const APP_VERSION = "v106";
   { const vb = document.getElementById("verBadge"); if (vb) vb.textContent = APP_VERSION; }
   const Log = (() => {
     const MAX = 700, KEY = "m2s-log", ev = [], T0 = performance.now(), started = new Date();
@@ -12860,7 +12860,7 @@ self.onmessage = async (e) => {
   function curvedReset() {
     if (curWorker) { curWorker.terminate(); curWorker = null; }
     if (state.curved && state.curved.geo) { state.curved.geo.g.dispose(); state.curved.geo.e.dispose(); }
-    state.curved = null; $("curReport").textContent = ""; $("curStatus").textContent = ""; $("curSave").hidden = true; $("holdRun").disabled = true; $("curRun").disabled = false; $("curStop").hidden = true;
+    state.curved = null; if (state.mirrorExport) state.mirrorExport(); $("curReport").textContent = ""; $("curStatus").textContent = ""; $("curSave").hidden = true; $("holdRun").disabled = true; $("curRun").disabled = false; $("curStop").hidden = true;
   }
   function curvedGeo() {
     const c = state.curved; if (c.geo) return c.geo;
@@ -12877,34 +12877,55 @@ self.onmessage = async (e) => {
   }
   async function curvedRun() {
     if (!state.original) return;
-    const tol = inMM("curTol", 0.1), name = ($("partName").value.trim().replace(/[^A-Za-z0-9_-]+/g, "_") || "part").slice(0, 60);
+    const tol = inMM("curTol", 0.08), name = ($("partName").value.trim().replace(/[^A-Za-z0-9_-]+/g, "_") || "part").slice(0, 60);
     if (tol > 0.7) { const el = $("curStatus"); el.className = "status err"; el.textContent = `A fit of ±${$("curTol").value} ${unit()} is far too loose (is it meant to be ${unit() === "in" ? "0.003 in" : "0.08 mm"}?). Lower it and try again.`; return; }
     curvedReset(); $("curRun").disabled = true; $("curStop").hidden = false; const say = (m, k) => { const el = $("curStatus"); el.textContent = m; el.className = "status" + (k ? " " + k : ""); };
     say("Loading the CAD engine…"); await new Promise((r) => setTimeout(r, 30));
     try {
       ocWasm = await getOcWasm((m) => say(m)); if (!ocWasm) throw new Error("the CAD engine did not load");
-      const w = curWorker = new Worker(URL.createObjectURL(new Blob([CURVED_WORKER], { type: "text/javascript" }))), t0 = performance.now();
-      Log.add("curved-start", { tol, tris: state.original.tris.length / 3 });
-      const r = await new Promise((res, rej) => { w.onmessage = (e) => { const m = e.data; if (m.progress) say(`${m.progress.msg}… ${Math.round((m.progress.p || 0) * 100)}% · ${Math.round((performance.now() - t0) / 1000)} s`); else if (m.error) rej(new Error(m.error)); else res(m); }; w.onerror = (e) => rej(new Error(e.message || "the worker stopped")); w.postMessage({ mesh: state.original, tol, name, merge: $("curMerge").checked, glue: document.getElementById("ocGlue").textContent, wasm: ocWasm }); });
-      w.terminate(); curWorker = null; state.curved = { ...r, name, tol };
+      // the exact stage can fail at one fit and work at the next one over, so nearby fits run side by side and the first good one wins
+      const cores = navigator.hardwareConcurrency || 4, lanes = Math.max(1, Math.min(5, cores - 2)), t0 = performance.now(), secs = () => Math.round((performance.now() - t0) / 1000);
+      const fits = [1, 1.05, 0.975, 1.025, 1.1, 0.95].map((x) => tol * x), live = new Map(), done = [], fails = [];
+      const glue = document.getElementById("ocGlue").textContent, wurl = URL.createObjectURL(new Blob([CURVED_WORKER], { type: "text/javascript" })), merge = $("curMerge").checked;
+      const rank = (x) => (x.info.valid ? 0 : 1e6) + (x.info.reread ? 0 : 1e4) + (x.info.exact ? 0 : 1e3) + (x.info.offEdges || 0) * 4 + (x.info.worstOut || 0) * 100 + (x.info.kinds.facet || 0);
+      const great = (x) => x.info.valid && x.info.reread && x.info.exact && (x.info.offEdges || 0) <= 2 && (x.info.worstOut || 0) <= Math.max(0.3, tol * 6) && !x.info.gaps && !x.info.odd;
+      Log.add("curved-start", { tol, tris: state.original.tris.length / 3, lanes, fits: fits.map((x) => +x.toFixed(4)) });
+      const r = await new Promise((res, rej) => {
+        let next = 0, over = false, cut = null, due = Infinity;
+        // never wait for every fit: once one has finished, the rest get a limited time to beat it
+        const arm = (ms) => { const t = performance.now() + ms; if (t >= due) return; due = t; clearTimeout(cut); cut = setTimeout(() => end(best()), ms); };
+        const end = (x, e) => { if (over) return; over = true; clearTimeout(cut); for (const q of live.keys()) q.terminate(); live.clear(); URL.revokeObjectURL(wurl); curWorker = null; x ? res(x) : rej(e); };
+        curWorker = { terminate: () => { over = true; clearTimeout(cut); for (const q of live.keys()) q.terminate(); live.clear(); } };
+        const best = () => done.slice().sort((x, y) => rank(x) - rank(y))[0];
+        const show = () => { if (over) return; const L = [...live.values()]; if (!L.length) return; const top = L.slice().sort((x, y) => y.p - x.p)[0]; say(`${top.msg}… ${Math.round(top.p * 100)}% · ${secs()} s` + (L.length + done.length > 1 ? ` · trying ${L.length} fit${L.length > 1 ? "s" : ""} at once${done.length ? `, ${done.length} finished` : ""}` : "")); };
+        const over1 = (w) => { live.delete(w); w.terminate(); if (over) return; if (done.length && great(best())) return end(best()); if (next < fits.length && (!done.length || (lanes < 3 && !done.some((x) => x.info.exact)))) launch(); if (!live.size) { const b = best(); b ? end(b) : end(null, fails[0] || new Error("the worker stopped")); } };
+        const launch = () => { const fit = fits[next++], w = new Worker(wurl), st = { fit, msg: "Loading the CAD engine", p: 0 }; live.set(w, st);
+          w.onmessage = (e) => { const m = e.data; if (over) return; if (m.progress) { st.msg = m.progress.msg; st.p = m.progress.p || 0; show(); } else if (m.error) { fails.push(new Error(m.error)); Log.add("curved-fit", { fit, error: m.error, s: secs() }); over1(w); } else { m.fit = fit; done.push(m); Log.add("curved-fit", { fit: +fit.toFixed(4), s: secs(), valid: m.info.valid, exact: !!m.info.exact, offEdges: m.info.offEdges, faces: m.info.faces, worstOut: m.info.worstOut, roundMs: m.rounds.map((x) => x.ms) });
+            if (!great(m)) arm(Math.max(20000, (performance.now() - t0) * (!m.info.valid ? 1 : m.info.exact ? 0.4 : lanes < 3 ? 1.2 : 0.5))); over1(w); } };
+          w.onerror = (e) => { fails.push(new Error(e.message || "the worker stopped")); over1(w); };
+          w.postMessage({ mesh: state.original, tol: fit, name, merge, glue, wasm: ocWasm }); };
+        for (let k = 0; k < lanes && k < 5; k++) launch();
+      });
+      state.curved = { ...r, name, tol };
       const i = r.info, u = unit(), k = u === "in" ? 4 : 3, d = (x) => L(x).toFixed(k) + " " + u, kd = i.kinds, li = (t, cls) => { const el = document.createElement("li"), sp = document.createElement("span"); sp.className = "note " + (cls || ""); sp.textContent = t; el.appendChild(sp); $("curReport").appendChild(el); };
       Log.add("curved-done", { info: i, scan: r.scan, ms: r.ms, rounds: r.rounds.length });
       say(i.valid ? `Done in ${Math.round((performance.now() - t0) / 1000)} s: valid closed solid.` : "Finished, but the CAD engine still finds problems in this solid. You can save it to look at, but do not rely on it.", i.valid ? "good" : "err");
       li(`${fmt(r.tris)} triangles became ${fmt(i.faces)} faces${i.before > i.faces ? ` (${fmt(i.before)} before merging connected ones)` : ""}`, "ok");
       li([[kd.plane, "flat"], [kd.cyl, "cylinder"], [kd.cone, "cone"], [kd.sph, "sphere"], [(kd.poly || 0) + (kd.wrap || 0) + (kd.bsp || 0), "smooth blend"]].filter((x) => x[0]).map((x) => `${x[0]} ${x[1]}${x[0] > 1 && x[1] !== "flat" ? "s" : ""}`).join(", ") + (kd.facet ? `; ${fmt(kd.facet)} small facets left (${(i.facetArea * 100).toFixed(1)}% of the surface)` : "; no facets left"));
       li(`Scan to new faces: typical ${d(r.scan.p50)}, 95% within ${d(r.scan.p95)}, worst ${d(r.tris <= 15000 ? i.worst : r.scan.max)}`);
+      if (i.worstOut) li(`New faces back to the repaired mesh: worst ${d(i.worstOut)}${(r.before && r.before.nonman) ? ". Where your mesh touches itself, the repair also trims the corner a little, and that is not counted here" : ""}${i.worstOut > Math.max(0.3, tol * 6) ? ". One face bulges away from your part: look it over, or try a slightly different fit" : ""}`, i.worstOut > Math.max(0.3, tol * 6) ? "bad" : "");
       li(`Volume change ${((i.volume / i.meshVol - 1) * 100).toFixed(2)}%`);
       if (i.odd) li(`${i.odd} small face${i.odd > 1 ? "s have" : " has"} a tangled outline and may import badly in Fusion`, "bad");
       { const b = r.before || {}, n = (b.open || 0) + (b.nonman || 0) + (b.flipped || 0), w = [b.open && `${fmt(b.open)} open edge${b.open === 1 ? "" : "s"}`, b.nonman && `${fmt(b.nonman)} edge${b.nonman === 1 ? "" : "s"} where the model touches itself`, b.flipped && `${fmt(b.flipped)} flipped edge${b.flipped === 1 ? "" : "s"}`].filter(Boolean).join(", ");
         if (n) li(i.valid ? `Closed before building: the loaded mesh had ${w}. The curved solid is fully closed` : `The loaded mesh had ${w}. They were repaired before building`, i.valid ? "good" : ""); }
       if (r.lost) li(`${r.lost} before building. If your file has more than one body, only the main one is here`, "bad");
-      if (r.used < tol * 0.99) li(`±${d(tol)} did not give a sound solid, so the fit was tightened to ±${d(r.used)}`);
+      if (Math.abs(r.used / tol - 1) > 0.004) li(`Built at ±${(L(r.used)).toFixed(u === "in" ? 5 : 3)} ${u}: of the nearby fits tried, this one came out best`);
       if (i.exact) li(`Edges made exact for CAD: ${i.edges - i.offEdges} of ${i.edges} edges sit on both their faces. Flats and walls squared up. Many extrudes and cuts work in Fusion, but not every one`, "ok");
       else if (i.edges) li(`This part could not be made exact, so it may resist some extrudes and cuts: ${i.edges - i.offEdges} of ${i.edges} edges sit within ${d(0.02)} of both their faces, the furthest is ${d(i.offMax)} off`, "bad");
       if (i.valid && !i.reread) li("The CAD engine built this solid, but did not pass its own saved copy. Run the stress test before relying on it.", "bad");
       if (i.gaps) li(`${i.gaps} edge${i.gaps > 1 ? "s" : ""} with a gap up to ${d(i.gapMax)}: check there first in Fusion`, "bad");
       li("Orange cylinders, blue flats, purple cones, green spheres, pink blends, grey facets.");
-      $("curSave").hidden = false; $("holdRun").disabled = !!holdWorker; $("holdReport").textContent = ""; $("holdStatus").textContent = ""; state.view = "curved"; render(false);
+      $("curSave").hidden = false; $("holdRun").disabled = !!holdWorker; $("holdReport").textContent = ""; $("holdStatus").textContent = ""; state.view = "curved"; render(false); state.mirrorExport();
     } catch (e) { say("Could not build it: " + (e.message || e), "err"); Log.add("error", { where: "curved", msg: String(e && e.message || e) }); }
     finally { $("curRun").disabled = false; $("curStop").hidden = true; }
   }
@@ -13011,8 +13032,8 @@ self.onmessage = async (e) => {
   $("tol").addEventListener("change", scaleTicks);
   $("export").addEventListener("click", exportStep);
   $("exportTop").addEventListener("click", () => $("export").click());
-  $("exportStepTop").addEventListener("click", () => { if ($("export").disabled) return; state.stepOnly = true; $("export").click(); });
-  { const mir = () => { $("exportTop").disabled = $("export").disabled; $("exportStepTop").disabled = $("export").disabled; $("exportTop").textContent = $("export").textContent; }; mir(); new MutationObserver(mir).observe($("export"), { attributes: true, childList: true, characterData: true, subtree: true }); }
+  $("exportStepTop").addEventListener("click", () => { if (state.view === "curved" && state.curved) { $("curSave").click(); return; } if ($("export").disabled) return; state.stepOnly = true; $("export").click(); });
+  { const mir = state.mirrorExport = () => { $("exportTop").disabled = $("export").disabled; $("exportStepTop").disabled = $("export").disabled && !(state.view === "curved" && state.curved); $("exportTop").textContent = $("export").textContent; }; mir(); new MutationObserver(mir).observe($("export"), { attributes: true, childList: true, characterData: true, subtree: true }); }
   if ($("ocFile")) $("ocFile").addEventListener("change", async (e) => { const f = e.target.files[0]; if (!f) return; try { state.ocText = await f.text(); ocPromise = null; status("oc.txt loaded (" + (f.size / 1048576).toFixed(1) + " MB). Tick the OpenCascade box and export.", "good"); } catch (er) { status("Could not read that file: " + er.message, "err"); } });
   $("logSave").addEventListener("click", async () => { $("logStatus").textContent = await Log.save(); });
   $("logCopy").addEventListener("click", async () => { $("logStatus").textContent = await Log.copy(); });
