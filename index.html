@@ -245,7 +245,7 @@ table.cmp td.d-warn { color: var(--warn); font-weight: 500; }
   <header class="brand">
     <h1>Stepper</h1>
     <span class="tag">scan → clean → review → STEP</span>
-    <span class="ver" id="verBadge" title="Version of this copy of the app">v102</span>
+    <span class="ver" id="verBadge" title="Version of this copy of the app">v103</span>
     <button type="button" class="primary" id="runTop" title="Same as Run clean-up in section 2">Run clean-up</button>
     <button type="button" class="primary" id="exportTop" title="Same as the Export button in the export section">Export STEP (.zip)</button>
     <button type="button" class="primary" id="exportStepTop" title="Saves just the .step file (no zip, no cleaned STL)">Export STEP only</button>
@@ -10093,7 +10093,7 @@ Sd.Ba(),H.Jc=!1,Module.onRuntimeInitialized?.(),Aa())}());;return Module}export 
   /* ---------------- session log ---------------- */
   // Numbers and text only (no scan geometry): what you did, what each stage took, what came out, what went wrong, and how
   // the page itself behaved (frame times, resizes, long freezes). Save it from the Session log card and send it along.
-  const APP_VERSION = "v102";
+  const APP_VERSION = "v103";
   { const vb = document.getElementById("verBadge"); if (vb) vb.textContent = APP_VERSION; }
   const Log = (() => {
     const MAX = 700, KEY = "m2s-log", ev = [], T0 = performance.now(), started = new Date();
@@ -12299,11 +12299,12 @@ Make a text file called watch_folder.txt inside the MeshToStepWatcher folder wit
                 const cl = Features.cleanRegions(wMesh, wFe.regionOf);
                 let hit = cl.dropped ? await test(cl.regionOf, "cleanup") : null, ro = cl.regionOf, how = "cleanup";
                 if (!hit) {
-                  const cand = Features.holeRegions(wMesh, ro);
-                  if (cand.length && cand.length <= 60) {
-                    st(`Looking for the face with holes OpenCascade dislikes (${cand.length} to look at)…`);
+                  const candSet = new Set(Features.holeRegions(wMesh, ro)); for (const t of Features.reversedTris(wMesh, ro, wFe.feats)) if (ro[t] >= 0) candSet.add(ro[t]);   // faces with holes, and faces holding a folded triangle
+                  const cand = [...candSet];
+                  if (cand.length && cand.length <= 400) {
+                    st(`Looking for the face OpenCascade dislikes (${cand.length} to look at)…`);
                     if (await test(dropAll(ro, new Set(cand)), "all hole faces")) {
-                      let set = cand.slice(), budget = 14, gran = 2;
+                      let set = cand.slice(), budget = 22, gran = 2;
                       while (set.length >= 2 && budget > 0) {
                         const chunk = Math.ceil(set.length / gran); let reduced = false;
                         for (let i = 0; i < set.length && budget > 0; i += chunk) { const sub = set.slice(i, i + chunk); budget--; if (await test(dropAll(ro, new Set(sub)), "subset " + sub.length)) { set = sub; gran = 2; reduced = true; break; } }
