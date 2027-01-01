@@ -757,6 +757,63 @@ const Core = (() => {
   }
 
 
+  // Removes triangles with no area at all (three points on one line, or two points on the very same spot) by joining their shortest edge.
+  // A CAD kernel rejects a face with no area, and a solid with even one of them is invalid. Only joins that keep the surface a closed manifold are done.
+  function removeFlat(mesh, q0) {
+    q0 = q0 || 1e-9;
+    const V = mesh.verts; let tris = Array.from(mesh.tris); let src = Array.from({ length: tris.length / 3 }, (_, i) => i);
+    const P = (i) => [V[i*3], V[i*3+1], V[i*3+2]];
+    const dist = (a, b) => Math.hypot(V[a*3]-V[b*3], V[a*3+1]-V[b*3+1], V[a*3+2]-V[b*3+2]);
+    let removed = 0, stuck = 0;
+    for (let pass = 0; pass < 8; pass++) {
+      const F = tris.length / 3, key = (p, q) => p * 4294967296 + q;
+      const edge = new Map(), vt = new Map(), nb = new Map();
+      for (let f = 0; f < F; f++) for (let k = 0; k < 3; k++) {
+        const a = tris[f*3+k], b = tris[f*3+(k+1)%3]; edge.set(key(a, b), f);
+        (vt.get(a) || vt.set(a, []).get(a)).push(f);
+        (nb.get(a) || nb.set(a, new Set()).get(a)).add(b); (nb.get(b) || nb.set(b, new Set()).get(b)).add(a);
+      }
+      const cand = [];
+      for (let f = 0; f < F; f++) {
+        const v = [tris[f*3], tris[f*3+1], tris[f*3+2]], A = P(v[0]), B = P(v[1]), C = P(v[2]);
+        const u = [B[0]-A[0], B[1]-A[1], B[2]-A[2]], w = [C[0]-A[0], C[1]-A[1], C[2]-A[2]];
+        const ar = Math.hypot(u[1]*w[2]-u[2]*w[1], u[2]*w[0]-u[0]*w[2], u[0]*w[1]-u[1]*w[0]) / 2;
+        const L = [dist(v[1], v[2]), dist(v[2], v[0]), dist(v[0], v[1])], lm = Math.max(...L);
+        if (lm > 0 && ar / (lm * lm) < q0 || lm === 0) cand.push({ f, v, L });
+      }
+      if (!cand.length) break;
+      const lock = new Set(), dead = new Set(), to = new Map(); let changed = 0;
+      for (const { f, v, L } of cand) {
+        if (dead.has(f)) continue;
+        const order = [0, 1, 2].sort((i, j) => L[i] - L[j]);          // edge k joins v[(k+1)%3] and v[(k+2)%3]
+        let done = false;
+        for (const k of order) {
+          const p = v[(k+1)%3], q = v[(k+2)%3];
+          if (lock.has(p) || lock.has(q) || to.has(p) || to.has(q)) continue;
+          const f1 = edge.get(key(p, q)), f2 = edge.get(key(q, p));
+          if (f1 === undefined || f2 === undefined || dead.has(f1) || dead.has(f2)) continue;
+          for (const [from, into] of [[p, q], [q, p]]) {
+            const np = nb.get(from), nq = nb.get(into); let common = 0; for (const x of np) if (nq.has(x)) common++;
+            if (common !== 2) continue;                                   // surface stays a manifold
+            let ok = true;
+            for (const g of vt.get(from) || []) { if (g === f1 || g === f2 || dead.has(g)) continue; const w = [tris[g*3], tris[g*3+1], tris[g*3+2]].map((x) => (x === from ? into : x)); if (w[0] === w[1] || w[1] === w[2] || w[0] === w[2]) { ok = false; break; } }
+            if (!ok) continue;
+            dead.add(f1); dead.add(f2); to.set(from, into);
+            for (const x of [from, into]) lock.add(x); for (const x of nb.get(from)) lock.add(x); for (const x of nb.get(into)) lock.add(x);
+            changed++; done = true; break;
+          }
+          if (done) break;
+        }
+        if (!done) stuck++;
+      }
+      if (!changed) break;
+      const nt = [], ns = [];
+      for (let f = 0; f < F; f++) { if (dead.has(f)) continue; nt.push(...[0, 1, 2].map((k) => (to.has(tris[f*3+k]) ? to.get(tris[f*3+k]) : tris[f*3+k]))); ns.push(src[f]); }
+      tris = nt; src = ns; removed += changed;
+    }
+    return { mesh: { verts: V, tris: Uint32Array.from(tris) }, removed, stuck, srcOf: Int32Array.from(src) };
+  }
+
   // Merges near-zero-area triangles and tiny edges away by joining one end of an edge into the other. No point moves:
   // the vertex that goes away is re-pointed at its neighbour, so nothing drifts by more than the edge length (maxMove).
   // A join is only done when it keeps the surface a closed manifold, flips no triangle, and (with regionOf) the vertex that goes away
@@ -2833,7 +2890,7 @@ function denoiseMesh(mesh, o = {}) {
     if (analyze(m).volume < 0) flipAll(m);
     return m;
   }
-  return { parseSTL, weld, clean, fixNeedles, collapseTiny, selfIntersections, simplify, analyze, flipAll, writeSTEP, writeSTL, sampleKnob, sampleBushing, sampleDome, sampleBlock, sampleBracket, sampleBolt, sampleNut, radialMesh, isoThread, meshSDF, revolve, bounds,
+  return { parseSTL, weld, clean, fixNeedles, removeFlat, collapseTiny, selfIntersections, simplify, analyze, flipAll, writeSTEP, writeSTL, sampleKnob, sampleBushing, sampleDome, sampleBlock, sampleBracket, sampleBolt, sampleNut, radialMesh, isoThread, meshSDF, revolve, bounds,
     removeIslands, denoiseMesh, fillHoles, closeShell, resolveOverlaps, splitTJunctions, dropSpurious, windingAt, stitchGaps, orient, smooth, subdivide, runPipeline, deviation, buildGrid, signedDist, faceNormals, fitShapes, fitCircle3, measureArea,
     closestSq, num, dnum, stepStr, unitBlock };
 })();
@@ -10477,7 +10534,7 @@ Sd.Ba(),H.Jc=!1,Module.onRuntimeInitialized?.(),Aa())}());;return Module}export 
   /* ---------------- session log ---------------- */
   // Numbers and text only (no scan geometry): what you did, what each stage took, what came out, what went wrong, and how
   // the page itself behaved (frame times, resizes, long freezes). Save it from the Session log card and send it along.
-  const APP_VERSION = "v106";
+  const APP_VERSION = "v107";
   { const vb = document.getElementById("verBadge"); if (vb) vb.textContent = APP_VERSION; }
   const Log = (() => {
     const MAX = 700, KEY = "m2s-log", ev = [], T0 = performance.now(), started = new Date();
@@ -12634,6 +12691,9 @@ Make a text file called watch_folder.txt inside the MeshToStepWatcher folder wit
         const nf0 = Core.fixNeedles(m1);
         wMesh = m1; if (fe) wFe = { ...fe, regionOf: r1 };
         if (nf0.fixed) { wMesh = nf0.mesh; if (fe) { const ro = new Int32Array(wMesh.tris.length / 3); for (let t = 0; t < ro.length; t++) ro[t] = r1[nf0.srcOf[t]]; wFe = { ...fe, regionOf: ro }; } Log.add("export", { stage: "needles", fixed: nf0.fixed, skipped: nf0.skipped }); }
+        // 3) triangles with no area at all (a point sitting on the line between two others, or two points on one spot) make a solid invalid on their own
+        const nf1 = Core.removeFlat(wMesh);
+        if (nf1.removed) { const ro0 = wFe ? wFe.regionOf : null; wMesh = nf1.mesh; if (ro0) { const ro = new Int32Array(wMesh.tris.length / 3); for (let t = 0; t < ro.length; t++) ro[t] = ro0[nf1.srcOf[t]]; wFe = { ...fe, regionOf: ro }; } Log.add("export", { stage: "flat-removed", removed: nf1.removed, stuck: nf1.stuck }); }
       } catch (e) { Log.add("error", { where: "needles", msg: (e && e.message) || String(e) }); wMesh = mesh; wFe = fe; }
       const writeNow = (feat, plain, only) => (feat ? Features.writeSTEP(wMesh, feat, { name, units: unit(), trimCurved: !plain && !!($("incOC") && $("incOC").checked) && !!($("pCurveFaces") && $("pCurveFaces").checked), trimOnly: only || null }) : Core.writeSTEP(wMesh, { name, units: unit() }));
       const res = await new Promise((ok) => setTimeout(() => ok(writeNow(wFe)), 30));
@@ -12676,29 +12736,39 @@ Make a text file called watch_folder.txt inside the MeshToStepWatcher folder wit
             }
             // 1b2) no single face is named: clean up detached pieces and pinch points, then look for the one or two faces with holes the kernel dislikes (cheap checks, a handful at most), before giving flat faces up wholesale
             if (!okRep && lastBad === 0 && wFe && state.crossMode !== "full" && res.faces <= 20000) {
-              const t0c = performance.now();   // each check re-reads the whole file: on a big part give up after two minutes and use the gentle or strict fix instead
+              const t0c = performance.now();   // each check re-reads the whole file: on a big part give up after three minutes and use the gentle or strict fix instead
               try {
-                const test = async (ro, label) => { if (performance.now() - t0c > 120000) return null; const w = await new Promise((ok) => setTimeout(() => ok(writeNow({ ...wFe, regionOf: ro })), 30)); const c = await healWithOC(w.chunks.join(""), st, true); Log.add("export", { stage: "culprit-check", what: label, valid: !!c.validBefore, faces: w.faces }); return c.validBefore && w.closed ? w : null; };
+                const test = async (ro, label) => { if (performance.now() - t0c > 180000) return null; const w = await new Promise((ok) => setTimeout(() => ok(writeNow({ ...wFe, regionOf: ro })), 30)); const c = await healWithOC(w.chunks.join(""), st, true); Log.add("export", { stage: "culprit-check", what: label, valid: !!c.validBefore, faces: w.faces }); return c.validBefore && w.closed ? w : null; };
                 const dropAll = (ro, set) => { const r2 = Int32Array.from(ro); for (let t = 0; t < r2.length; t++) if (set.has(r2[t])) r2[t] = -1; return r2; };
                 st("OpenCascade rejected the solid without naming a face; cleaning up detached pieces…");
                 const cl = Features.cleanRegions(wMesh, wFe.regionOf);
                 let hit = cl.dropped ? await test(cl.regionOf, "cleanup") : null, ro = cl.regionOf, how = "cleanup";
+                // the smallest set of fitted faces that, turned back into triangles, makes the solid pass
+                const narrow = async (cand, budget) => {
+                  let set = cand.slice(), gran = 2;
+                  while (set.length >= 2 && budget > 0) {
+                    const chunk = Math.ceil(set.length / gran); let reduced = false;
+                    for (let i = 0; i < set.length && budget > 0; i += chunk) { const sub = set.slice(i, i + chunk); budget--; if (await test(dropAll(ro, new Set(sub)), "subset " + sub.length)) { set = sub; gran = 2; reduced = true; break; } }
+                    if (!reduced) for (let i = 0; i < set.length && budget > 0; i += chunk) { const comp = set.slice(0, i).concat(set.slice(i + chunk)); if (comp.length && comp.length < set.length) { budget--; if (await test(dropAll(ro, new Set(comp)), "subset " + comp.length)) { set = comp; gran = Math.max(gran - 1, 2); reduced = true; break; } } }
+                    if (!reduced) { if (gran >= set.length) break; gran = Math.min(set.length, gran * 2); }
+                  }
+                  return set;
+                };
+                const found = async (set) => { const w = await test(dropAll(ro, new Set(set)), "culprit " + set.length); if (w) { hit = w; how = set.length + " face" + (set.length === 1 ? "" : "s"); demoted = set.length; } };
                 if (!hit) {
                   const candSet = new Set(Features.holeRegions(wMesh, ro)); for (const t of Features.reversedTris(wMesh, ro, wFe.feats)) if (ro[t] >= 0) candSet.add(ro[t]);   // faces with holes, and faces holding a folded triangle
                   const cand = [...candSet];
                   if (cand.length && cand.length <= 400) {
                     st(`Looking for the face OpenCascade dislikes (${cand.length} to look at)…`);
-                    if (await test(dropAll(ro, new Set(cand)), "all hole faces")) {
-                      let set = cand.slice(), budget = 22, gran = 2;
-                      while (set.length >= 2 && budget > 0) {
-                        const chunk = Math.ceil(set.length / gran); let reduced = false;
-                        for (let i = 0; i < set.length && budget > 0; i += chunk) { const sub = set.slice(i, i + chunk); budget--; if (await test(dropAll(ro, new Set(sub)), "subset " + sub.length)) { set = sub; gran = 2; reduced = true; break; } }
-                        if (!reduced) for (let i = 0; i < set.length && budget > 0; i += chunk) { const comp = set.slice(0, i).concat(set.slice(i + chunk)); if (comp.length && comp.length < set.length) { budget--; if (await test(dropAll(ro, new Set(comp)), "subset " + comp.length)) { set = comp; gran = Math.max(gran - 1, 2); reduced = true; break; } } }
-                        if (!reduced) { if (gran >= set.length) break; gran = Math.min(set.length, gran * 2); }
-                      }
-                      hit = await test(dropAll(ro, new Set(set)), "culprit " + set.length); how = set.length + " face" + (set.length === 1 ? "" : "s");
-                      if (hit) demoted = set.length;
-                    }
+                    if (await test(dropAll(ro, new Set(cand)), "all hole faces")) await found(await narrow(cand, 22));
+                  }
+                }
+                if (!hit) {
+                  // still nothing: the cause can be any fitted face, so look through all of them (about two checks for every halving)
+                  const all = [...new Set(Array.from(ro).filter((q) => q >= 0))];
+                  if (all.length >= 2 && all.length <= 1500) {
+                    st(`Looking through every fitted face for the one OpenCascade dislikes (${all.length} to look at)…`);
+                    if (await test(dropAll(ro, new Set(all)), "every fitted face")) { const set = await narrow(all, 30); if (set.length <= 8) await found(set); else Log.add("export", { stage: "culprit-too-many", faces: set.length }); }   // more than a handful of faces turned back into triangles costs more than the gentle fix does
                   }
                 }
                 if (hit) {
