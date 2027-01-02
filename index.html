@@ -239,6 +239,7 @@ table.cmp td.d-warn { color: var(--warn); font-weight: 500; }
   .view { height: 56vh; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+.pprow{display:flex;gap:8px;align-items:center;border-left:5px solid #888;padding:6px 0 6px 10px;margin:6px 0}.pptxt{flex:1;min-width:0;display:flex;flex-direction:column;font-size:.92em}.pptxt .hint{margin:0}.pprow button{padding:4px 10px;flex:0 0 auto}.pprow select{flex:0 0 104px;width:104px!important;min-width:0;padding:5px 6px}
 </style>
 
 <div class="app">
@@ -414,6 +415,20 @@ table.cmp td.d-warn { color: var(--warn); font-weight: 500; }
       </div>
       <ul class="report" id="report" aria-live="polite"></ul>
       <p class="hint" id="mmNote" hidden>Numbers inside the clean-up notes above are in millimetres. The review, readouts and STEP use the unit you picked.</p>
+    </section>
+
+    <section class="card" aria-labelledby="h-pp" id="ppCard" style="border:2px solid #2f9e6e">
+      <h2 id="h-pp">Test · Pick clean areas</h2>
+      <p class="hint">For scans like grips, tools and housings. Click the surfaces you will measure from or attach to, and each becomes one true flat, cylinder, cone or sphere. The rest of the part stays a light faceted surface, joined to them as one closed solid. Works from the original scan, not from the clean-up above.</p>
+      <label class="params" for="ppType">Shape <select id="ppType"><option value="auto" selected>Auto</option><option value="plane">Flat</option><option value="cyl">Cylinder</option><option value="cone">Cone</option><option value="sph">Sphere</option></select></label>
+      <label class="params" for="ppTol" title="How far the scan may sit from the true shape and still count as part of it. Too tight leaves patches out; too loose creeps round the edges.">Pick limit ±<input class="n" type="number" id="ppTol" value="0.15" min="0.0001" step="any"><span class="unit" id="ppU1">mm</span></label>
+      <label class="params" for="ppRest" title="How closely the faceted part follows the scan. Looser means fewer faces, so Fusion runs faster.">Rest of the part within ±<input class="n" type="number" id="ppRest" value="0.25" min="0.0001" step="any"><span class="unit" id="ppU2">mm</span></label>
+      <div class="row"><button class="primary grow" id="ppPick" type="button" aria-pressed="false">Pick areas</button><button class="grow" id="ppAuto" type="button" title="Finds up to 14 of the largest clean shapes for you to keep or remove. Replaces what you have picked.">Find them for me</button></div>
+      <div id="ppList"></div>
+      <div class="row"><button class="primary grow" id="ppBuild" type="button" disabled>Build</button><button id="ppClear" type="button" disabled>Clear</button><button id="ppStop" type="button" hidden>Stop</button></div>
+      <p class="status" id="ppStatus" role="status" aria-live="polite"></p>
+      <ul class="report" id="ppReport"></ul>
+      <button class="primary" id="ppSave" type="button" hidden>Save STEP with picked faces</button>
     </section>
 
     <section class="card" aria-labelledby="h-cur" id="curCard" style="border:2px solid #d98324">
@@ -10613,6 +10628,203 @@ async function curvedSolve(oc,mesh,tol,post,opts){let best=null,t=tol;for(let k=
 
 
 </script>
+<script id="pickSrc" type="text/plain">
+// PartPick: true faces only where the user clicks; everything else stays a light facet surface joined to them exactly.
+const PartPick=(()=>{const CF=CurveFaces,{dot,sub,add,cross,len,norm,perp}=CF.vec;
+// ---- once per scan: neighbours, smoothed directions
+// long triangles (CAD-made meshes) are split first, without moving the surface, so the strip where two areas meet stays thin
+function refine(mesh){const b=Core.bounds(mesh.verts),L0=Math.max(1.2,Math.hypot(...b.size)/110);let V=Array.from(mesh.verts),T=Array.from(mesh.tris);for(let it=0;it<12;it++){const mid=new Map(),N=V.length/3,long=(a,b)=>Math.hypot(V[a*3]-V[b*3],V[a*3+1]-V[b*3+1],V[a*3+2]-V[b*3+2])>L0,at=(a,b)=>{if(!long(a,b))return -1;const k=a<b?a*N+b:b*N+a;let m=mid.get(k);if(m===undefined){m=V.length/3;V.push((V[a*3]+V[b*3])/2,(V[a*3+1]+V[b*3+1])/2,(V[a*3+2]+V[b*3+2])/2);mid.set(k,m)}return m};const O=[];
+  for(let t=0;t<T.length;t+=3){let a=T[t],b=T[t+1],c=T[t+2],x=at(a,b),y=at(b,c),z=at(c,a),n=(x>=0)+(y>=0)+(z>=0);if(!n){O.push(a,b,c);continue}if(n===3){O.push(a,x,z,x,b,y,z,y,c,x,y,z);continue}while(x<0||(n===2&&y<0)){[a,b,c]=[b,c,a];[x,y,z]=[y,z,x]}if(n===1)O.push(a,x,c,x,b,c);else O.push(x,b,y,a,x,y,a,y,c)}
+  T=O;if(!mid.size||T.length>1.8e6)break}return T.length===mesh.tris.length?mesh:{verts:new Float64Array(V),tris:new Uint32Array(T)}}
+function prep(mesh0){const mesh=refine(mesh0),G=CF.topo(mesh),{F,adj,n,ar}=G,T=mesh.tris,V=mesh.verts;
+ let A=new Float64Array(F*3);for(let f=0;f<F;f++)for(let k=0;k<3;k++)A[f*3+k]=n[f][k];
+ for(let it=0;it<4;it++){const B=new Float64Array(F*3);for(let f=0;f<F;f++){let x=A[f*3]*ar[f],y=A[f*3+1]*ar[f],z=A[f*3+2]*ar[f];for(let k=0;k<3;k++){const g=adj[f*3+k];if(g<0)continue;const d=A[f*3]*A[g*3]+A[f*3+1]*A[g*3+1]+A[f*3+2]*A[g*3+2];if(d<.8)continue;x+=A[g*3]*ar[g];y+=A[g*3+1]*ar[g];z+=A[g*3+2]*ar[g]}const l=Math.sqrt(x*x+y*y+z*z)||1;B[f*3]=x/l;B[f*3+1]=y/l;B[f*3+2]=z/l}A=B}
+ const C=new Float64Array(F*3);for(let f=0;f<F;f++)for(let j=0;j<3;j++)C[f*3+j]=(V[T[f*3]*3+j]+V[T[f*3+1]*3+j]+V[T[f*3+2]*3+j])/3;
+ return{mesh,G,N:A,C,grid:Core.buildGrid(mesh)}}
+const ctr=(X,f)=>[X.C[f*3],X.C[f*3+1],X.C[f*3+2]],nr=(X,f)=>[X.N[f*3],X.N[f*3+1],X.N[f*3+2]];
+const samp=(a,n)=>{if(a.length<=n)return a;const o=[];for(let i=0;i<n;i++)o.push(a[Math.floor((i+.5)*a.length/n)]);return o};
+// the axis all these directions lean the same way to (0 = square to it: a cylinder; else a cone)
+function axisOf(N){let m=[0,0,0];for(const q of N)m=add(m,q,1/N.length);const M=[[0,0,0],[0,0,0],[0,0,0]];for(const q of N){const v=sub(q,m);for(let i=0;i<3;i++)for(let j=0;j<3;j++)M[i][j]+=v[i]*v[j]}return CF.eig(M).v[0]}
+function fitOne(t,P,N,warm){if(P.length<8)return null;if(t==='plane'){const S=CF.fitPlane(P);return S}
+ const Q=samp(P,240);if(warm&&warm.t===t){const S=CF.lm(warm,Q,15);return S&&S.r>0?S:null}
+ if(t==='sph'){const s=Core.fitSphere?Core.fitSphere(Q):null;let S=s?{t:'sph',c:s.c,r:s.r}:null;if(!S)return null;return CF.lm(S,Q,10)}
+ const M=[[0,0,0],[0,0,0],[0,0,0]];for(const q of N)for(let i=0;i<3;i++)for(let j=0;j<3;j++)M[i][j]+=q[i]*q[j];const ax=t==='cyl'?[CF.eig(M).v[0],axisOf(N)]:[axisOf(N),CF.eig(M).v[0]];let best=null,be=1e99;
+ for(const a of ax){let S=CF.kasa(Q,a);if(!S)continue;if(t==='cone'){let k=0,w=0;for(let i=0;i<N.length;i++){const s=dot(N[i],a),c=Math.sqrt(Math.max(1e-6,1-s*s));k+=s/c;w++}let sg=0;for(let i=0;i<N.length;i++){const p=P[i*Math.max(1,Math.floor(P.length/N.length))]||P[0];const v=sub(p,S.c);sg+=dot(add(v,a,-dot(v,a)),N[i])}S={t:'cone',a,c:S.c,r:S.r,k:-(k/w)*(sg<0?-1:1)}}
+  S=CF.lm(S,Q,25);if(!S||!(S.r>0))continue;let e=0;for(const p of Q)e+=CF.dist(S,p)**2;if(e<be){be=e;best=S}}
+ if(best&&t==='cone'&&(Math.abs(best.k)>3.3||Math.abs(best.k)<.004))return null;
+ return best}
+// ---- one click: the largest clean shape that passes through the clicked spot
+const ANG={plane:12,cyl:20,cone:20,sph:20};
+function flood(X,S,sg,seed,tol,block,ang){const{adj}=X.G,cA=Math.cos(ang*Math.PI/180),seen=new Uint8Array(X.G.F),out=[],q=[seed];seen[seed]=1;
+ const ok=(f,m)=>{if(block&&block[f])return false;const c=ctr(X,f);if(S.t==='cone'&&S.r+S.k*dot(sub(c,S.c),S.a)<Math.max(.5,3*tol))return false;/* a cone stops short of its own tip */if(Math.abs(CF.dist(S,c))>tol*m)return false;const n=CF.nrm(S,c);return(n[0]*X.N[f*3]+n[1]*X.N[f*3+1]+n[2]*X.N[f*3+2])*sg>cA};
+ if(!ok(seed,1.6))return out;while(q.length){const f=q.pop();out.push(f);for(let k=0;k<3;k++){const g=adj[f*3+k];if(g<0||seen[g])continue;seen[g]=1;if(ok(g,1))q.push(g)}}return out}
+function patch(X,seed,r,block){const{adj}=X.G,c=ctr(X,seed),n=nr(X,seed),seen=new Set([seed]),q=[seed],out=[];while(q.length&&out.length<6e3){const f=q.shift();out.push(f);for(let k=0;k<3;k++){const g=adj[f*3+k];if(g<0||seen.has(g)||(block&&block[g]))continue;seen.add(g);if(len(sub(ctr(X,g),c))>r)continue;let d=0;for(let j=0;j<3;j++)d+=X.N[g*3+j]*X.N[f*3+j];if(d<.9)continue;q.push(g)}}return out}
+const PTS=(X,fs)=>samp(fs,1500).map(f=>ctr(X,f)),NRM=(X,fs)=>samp(fs,600).map(f=>nr(X,f));
+const areaOf=(X,fs)=>{let a=0;for(const f of fs)a+=X.G.ar[f];return a};
+function rmsOf(X,S,fs){let s=0,n=0;for(const f of samp(fs,1500)){s+=CF.dist(S,ctr(X,f))**2;n++}return Math.sqrt(s/Math.max(1,n))}
+const sign=(X,S,fs)=>{let s=0;for(const f of samp(fs,300))s+=dot(CF.nrm(S,ctr(X,f)),nr(X,f));return s<0?-1:1};
+const big=()=>400;
+function growAs(X,seed,t,tol,block){let best=null;for(const r of[1.2,2.5,5,10,18]){const p0=patch(X,seed,r,block);if(p0.length<10)continue;let S=fitOne(t,PTS(X,p0),NRM(X,p0));if(!S||S.r>big())continue;let fs=p0,last=0,fin=null;
+  for(let it=0;it<14;it++){const sg=sign(X,S,fs);const g=flood(X,S,sg,seed,tol,block,ANG[t]);if(g.length<10)break;const a=areaOf(X,g);fin={S:{...S,sg},fs:g,a};if(Math.abs(a-last)<.002*a)break;last=a;fs=g;const S2=fitOne(t,PTS(X,g),NRM(X,g),S);if(!S2||S2.r>big())break;S=S2}
+  if(fin){fin.rms=rmsOf(X,fin.S,fin.fs);if(!best||fin.a>best.a*1.02)best=fin}}
+ return best}
+// tidy outline: no spikes, no one-triangle notches, no pin holes
+function tidy(X,S,fs,tol,block){const{adj,F}=X.G,on=new Uint8Array(F);for(const f of fs)on[f]=1;const cnt=f=>{let c=0;for(let k=0;k<3;k++){const g=adj[f*3+k];if(g>=0&&on[g])c++}return c};
+ const near=(f,m)=>Math.abs(CF.dist(S,ctr(X,f)))<tol*m&&dot(CF.nrm(S,ctr(X,f)),nr(X,f))*S.sg>.75;
+ for(let p=0;p<6;p++){let ch=0;const add1=new Set();for(const f of fs)for(let k=0;k<3;k++){const g=adj[f*3+k];if(g>=0&&!on[g]&&!(block&&block[g])&&cnt(g)>=2&&near(g,1.8))add1.add(g)}for(const g of add1){on[g]=1;fs.push(g);ch++}const o=[];for(const f of fs){if(cnt(f)<2){on[f]=0;ch++}else o.push(f)}fs=o;if(!ch)break}
+ // small islands fully inside that are still close to the surface
+ const seen=new Uint8Array(F);for(const f0 of fs)for(let k=0;k<3;k++){const g0=adj[f0*3+k];if(g0<0||on[g0]||seen[g0])continue;const comp=[g0],q=[g0];seen[g0]=1;let okk=true;while(q.length&&comp.length<400){const f=q.pop();for(let j=0;j<3;j++){const g=adj[f*3+j];if(g<0||on[g]||seen[g])continue;seen[g]=1;comp.push(g);q.push(g)}}if(q.length)continue;let ca=0;for(const f of comp)ca+=X.G.ar[f];for(const f of comp)if((block&&block[f])||!(near(f,3)||(ca<2&&Math.abs(CF.dist(S,ctr(X,f)))<4*tol))){okk=false;break}if(okk)for(const f of comp){on[f]=1;fs.push(f)}}
+ return fs}
+function main(X,fs,seed){const{adj,F}=X.G,on=new Uint8Array(F);for(const f of fs)on[f]=1;let best=[];const seen=new Uint8Array(F);for(const s of(on[seed]?[seed]:fs)){if(seen[s]||!on[s])continue;const o=[],q=[s];seen[s]=1;while(q.length){const f=q.pop();o.push(f);for(let k=0;k<3;k++){const g=adj[f*3+k];if(g>=0&&on[g]&&!seen[g]){seen[g]=1;q.push(g)}}}if(o.length>best.length)best=o}return best}
+function measure(X,S,fs){const m={type:S.t,area:areaOf(X,fs),rms:rmsOf(X,S,fs),tris:fs.length};if(S.t==='cyl'||S.t==='cone'){const e=perp(S.a),f=cross(S.a,e),an=[];let lo=1e9,hi=-1e9;for(const q of samp(fs,4000)){const v=sub(ctr(X,q),S.c),h=dot(v,S.a);lo=Math.min(lo,h);hi=Math.max(hi,h);an.push(Math.atan2(dot(v,f),dot(v,e)))}an.sort((a,b)=>a-b);let gap=an[0]+2*Math.PI-an[an.length-1];for(let i=1;i<an.length;i++)gap=Math.max(gap,an[i]-an[i-1]);m.arc=Math.max(0,360-gap*180/Math.PI);if(m.arc>352)m.arc=360;m.length=hi-lo;m.inside=S.sg<0;if(S.t==='cyl')m.dia=2*S.r;else{m.d0=2*(S.r+S.k*lo);m.d1=2*(S.r+S.k*hi);m.half=Math.atan(Math.abs(S.k))*180/Math.PI}}if(S.t==='sph'){m.dia=2*S.r;m.inside=S.sg<0}return m}
+function seedAt(X,p){const o=[0,0,0,0];Core.signedDist(X.grid,p[0],p[1],p[2],o);return o[3]}
+function grow(X,seed,tol,want,block){if(block&&block[seed])return{err:'taken'};const R=[];for(const t of(want&&want!=='auto'?[want]:['plane','cyl','cone','sph'])){const g=growAs(X,seed,t,tol,block);if(g)R.push({t,...g})}
+ if(!R.length)return{err:'none'};const A=Math.max(...R.map(r=>r.a));
+ // the simplest shape wins unless another explains clearly more of the surface
+ let w=null;for(const t of['plane','cyl','sph','cone']){const r=R.find(x=>x.t===t);if(r&&r.a>A*(t==='plane'?.8:t==='cyl'?.85:.92)){w=r;break}}
+ if(w.t==='cone'){const c=R.find(x=>x.t==='cyl');if(Math.abs(w.S.k)<.006&&c&&c.a>.7*w.a)w=c}
+ let fs=main(X,tidy(X,w.S,w.fs,tol,block),seed);if(fs.length<8)return{err:'small'};return{S:w.S,fs,m:measure(X,w.S,fs),tried:R.map(r=>[r.t,+r.a.toFixed(1),+r.rms.toFixed(3)])}}
+// the biggest clean shapes on the part, without any clicks
+function auto(X,tol,o){o=o||{};const{F,ar}=X.G,taken=new Uint8Array(F),out=[];let tot=0;const cum=new Float64Array(F);for(let f=0;f<F;f++){tot+=ar[f];cum[f]=tot}const min=o.min||tot*.002,N=o.seeds||260;let z=12345;const rnd=()=>(z=(z*16807)%2147483647)/2147483647;
+ for(let i=0;i<N&&out.length<(o.max||12);i++){if(o.post)o.post(i/N);const x=(i+rnd())/N*tot;let lo=0,hi=F-1;while(lo<hi){const m=(lo+hi)>>1;if(cum[m]<x)lo=m+1;else hi=m}const seed=Math.floor((lo*7919+i*104729)%F);if(taken[seed])continue;const g=grow(X,seed,tol,'auto',taken);if(g.err||g.m.area<min)continue;if(g.S.t!=='plane'&&g.S.t!=='sph'&&g.m.arc<100)continue;if(g.m.rms>.62*tol||(g.S.t==='cone'&&(g.m.half>65||g.m.half<1)))continue;for(const f of g.fs)taken[f]=1;out.push(g)}
+ return out.sort((a,b)=>b.m.area-a.m.area)}
+// ---- build
+function build(X,picks,o){const say=o.post||(()=>{}),tolR=o.rest,{adj,F}=X.G,mesh=X.mesh,T=mesh.tris,V=mesh.verts,own=new Int32Array(F).fill(-1),note=[];picks.forEach((p,i)=>{for(const f of p.fs)if(own[f]<0)own[f]=i});
+ say('Cleaning up the outlines',.1);
+ // where two picked areas touch, or an outline touches itself, a thin strip goes back to facets, so every outline is one clean loop
+ const nV=V.length/3,inc=Array.from({length:nV},()=>[]);for(let f=0;f<F;f++)for(let k=0;k<3;k++)inc[T[f*3+k]].push(f);
+ for(let pass=0;pass<30;pass++){let ch=0;for(let v=0;v<nV;v++){const s=new Set();for(const f of inc[v])if(own[f]>=0)s.add(own[f]);if(!s.size)continue;if(s.size>1){for(const f of inc[v])if(own[f]>=0){own[f]=-1;ch++}continue}
+   // around the point: the picked triangles must be one unbroken fan
+   const on=inc[v].filter(f=>own[f]>=0);if(on.length===inc[v].length)continue;const q=[on[0]],sn=new Set(q);while(q.length){const f=q.pop();for(let k=0;k<3;k++){const g=adj[f*3+k];if(g>=0&&!sn.has(g)&&on.includes(g)){sn.add(g);q.push(g)}}}if(sn.size<on.length){for(const f of on)if(!sn.has(f)){own[f]=-1;ch++}}}
+  for(let f=0;f<F;f++)if(own[f]>=0){let c=0;for(let k=0;k<3;k++){const g=adj[f*3+k];if(g>=0&&own[g]===own[f])c++}if(c<2){own[f]=-1;ch++}}if(!ch)break}
+ // small crumbs left behind go back to facets too
+ {const seen=new Uint8Array(F),best=picks.map(()=>null),all=[];for(let s=0;s<F;s++){if(own[s]<0||seen[s])continue;const r=own[s],c=[],q=[s];seen[s]=1;while(q.length){const f=q.pop();c.push(f);for(let k=0;k<3;k++){const g=adj[f*3+k];if(g>=0&&own[g]===r&&!seen[g]){seen[g]=1;q.push(g)}}}all.push([r,c]);if(!best[r]||c.length>best[r].length)best[r]=c}for(const[r,c]of all)if(c!==best[r])for(const f of c)own[f]=-1}
+ // pinholes: an outline under a few millimetres round is widened until it is a hole worth having
+ for(let pass=0;pass<4;pass++){let ch=0;const go=new Map();for(let f=0;f<F;f++)if(own[f]>=0)for(let k=0;k<3;k++){const g=adj[f*3+k];if(g>=0&&own[g]!==own[f]){const a=T[f*3+k];go.set(a,[T[f*3+(k+1)%3],f])}}
+  const dn=new Set(),pt=v=>[V[v*3],V[v*3+1],V[v*3+2]];for(const s0 of go.keys()){if(dn.has(s0))continue;const l=[];let c=s0,L=0;while(go.has(c)&&!dn.has(c)){dn.add(c);l.push(c);const d=go.get(c)[0];L+=len(sub(pt(c),pt(d)));c=d}if(L>4.5)continue;for(const v of l)for(const f of inc[v])if(own[f]>=0){own[f]=-1;ch++}}
+  for(let f=0;f<F;f++)if(own[f]>=0){let c=0;for(let k=0;k<3;k++){const g=adj[f*3+k];if(g>=0&&own[g]===own[f])c++}if(c<2){own[f]=-1;ch++}}
+  for(let v=0;v<nV;v++){const on=inc[v].filter(f=>own[f]>=0);if(!on.length||on.length===inc[v].length)continue;const q=[on[0]],sn=new Set(q);while(q.length){const f=q.pop();for(let k=0;k<3;k++){const g=adj[f*3+k];if(g>=0&&!sn.has(g)&&on.includes(g)){sn.add(g);q.push(g)}}}if(sn.size<on.length)for(const f of on)if(!sn.has(f)){own[f]=-1;ch++}}
+  if(!ch)break}
+ // the rest of the part as its own open mesh; its rim points know which face they belong to
+ const map=new Int32Array(nV).fill(-1),P=[],own0=[],tr=[];for(let f=0;f<F;f++)if(own[f]<0)for(let k=0;k<3;k++){const v=T[f*3+k];if(map[v]<0){map[v]=P.length;P.push([V[v*3],V[v*3+1],V[v*3+2]]);own0.push(-1)}tr.push(map[v])}
+ const nx=new Map(),pv=new Map();for(let f=0;f<F;f++)if(own[f]<0)for(let k=0;k<3;k++){const g=adj[f*3+k];if(g>=0&&own[g]>=0){const a=map[T[f*3+k]],b=map[T[f*3+(k+1)%3]];nx.set(a,b);pv.set(b,a);own0[a]=own[g];own0[b]=own[g]}}
+ const S=picks.map(p=>p.S);
+ // smooth each rim along its own surface, a little at a time and never far from where the scan has it
+ const P0=P.map(p=>p.slice());const rim=[...nx.keys()],on=v=>CF.project(S[own0[v]],P[v]);for(const v of rim)P[v]=on(v);const H=P.map(p=>p.slice());
+ const cap=o.slide||.45;for(let it=0;it<(o.smooth===undefined?25:o.smooth);it++){const Q=new Map();for(const v of rim){const a=P[pv.get(v)],b=P[nx.get(v)];const w=it%2?-.53:.5;let q=P[v].map((x,j)=>x+w*((a[j]+b[j])/2-x));const d=sub(q,H[v]),l=len(d);if(l>cap)q=add(H[v],d,cap/l);Q.set(v,CF.project(S[own0[v]],q))}for(const[v,q]of Q)P[v]=q}
+ // an outline that now crosses itself goes back to where the scan had it
+ const flat2=(q,l)=>{if(q.t==='plane'){const e=perp(q.n),g=cross(q.n,e);return l.map(v=>[dot(P[v],e),dot(P[v],g)])}if(q.t==='sph'){let m=[0,0,0];for(const v of l)m=add(m,norm(sub(P[v],q.c)));m=norm(m);const e=perp(m),g=cross(m,e);return l.map(v=>{const d=norm(sub(P[v],q.c)),w=1+dot(d,m)+1e-9;return[dot(d,e)/w*q.r,dot(d,g)/w*q.r]})}const e=perp(q.a),g=cross(q.a,e);let p0=null;return l.map(v=>{const d=sub(P[v],q.c);let a=Math.atan2(dot(d,g),dot(d,e));if(p0!==null)a+=2*Math.PI*Math.round((p0-a)/2/Math.PI);p0=a;return[a*q.r,dot(d,q.a)]})};
+ const crosses=Q=>{const n=Q.length,o=(a,b,c)=>(b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0]),cell=new Map(),sz=1.5;for(let i=0;i+1<n;i++){const a=Q[i],b=Q[i+1],x0=Math.floor(Math.min(a[0],b[0])/sz),x1=Math.floor(Math.max(a[0],b[0])/sz),y0=Math.floor(Math.min(a[1],b[1])/sz),y1=Math.floor(Math.max(a[1],b[1])/sz);const sn=new Set();for(let x=x0;x<=x1;x++)for(let y=y0;y<=y1;y++){const k=x+'_'+y,c=cell.get(k);if(c)for(const j of c){if(sn.has(j)||j>=i-1)continue;if(i===n-2&&j===0)continue;sn.add(j);const d=Q[j],e=Q[j+1];if(o(a,b,d)*o(a,b,e)<0&&o(d,e,a)*o(d,e,b)<0)return true}if(c)c.push(i);else cell.set(k,[i])}}return false};
+ const loopsNow=()=>{const sn=new Set(),O=[];for(const s0 of nx.keys()){if(sn.has(s0))continue;const l=[];let c=s0;do{sn.add(c);l.push(c);c=nx.get(c)}while(c!==s0);O.push(l)}return O};let undone=0;
+ for(const l of loopsNow()){const q=S[own0[l[0]]];if(crosses(flat2(q,[...l,l[0]]))){undone++;for(const v of l)P[v]=H[v].slice()}}
+ // a rim that runs round at nearly one height becomes a true circle
+ const ringH=new Map();{const sn=new Set();for(const s of rim){if(sn.has(s))continue;const l=[];let c=s;do{sn.add(c);l.push(c);c=nx.get(c)}while(c!==s&&l.length<1e6);const q=S[own0[s]];if(q.t!=='cyl'&&q.t!=='cone')continue;let w=0;const h=l.map(v=>dot(sub(P[v],q.c),q.a)),e=perp(q.a),g=cross(q.a,e);for(let i=0;i<l.length;i++){const a=sub(P[l[i]],q.c),b=sub(P[l[(i+1)%l.length]],q.c);let d=Math.atan2(dot(b,g),dot(b,e))-Math.atan2(dot(a,g),dot(a,e));d-=2*Math.PI*Math.round(d/2/Math.PI);w+=d}if(Math.abs(Math.abs(w)-2*Math.PI)>.1)continue;const so=h.slice().sort((a,b)=>a-b),md=so[so.length>>1];if(Math.max(md-so[0],so[so.length-1]-md)>(o.ring||.6))continue;
+   for(const v of l)ringH.set(v,md)}}
+ const atH=(q,p,h)=>{const v=sub(p,q.c),u=norm(add(v,q.a,-dot(v,q.a)));return add(add(q.c,q.a,h),u,q.t==='cyl'?q.r:q.r+q.k*h)};for(const[v,h]of ringH)P[v]=atH(S[own0[v]],P[v],h);
+ // triangles at the rim must not turn over because of that
+ const vf=Array.from({length:P.length},()=>[]);let nt=tr.length/3;const alive=new Uint8Array(nt).fill(1);for(let t=0;t<nt;t++)for(let k=0;k<3;k++)vf[tr[t*3+k]].push(t);
+ const tn=(t,A,m,p)=>{const g=k=>tr[t*3+k]===m?p:A[tr[t*3+k]];return cross(sub(g(1),g(0)),sub(g(2),g(0)))};
+ const T0=P.map((p,i)=>own0[i]>=0?H[i]:p);for(let it=0;it<12;it++){let bad=0;for(let t=0;t<nt;t++){const k3=[0,1,2].map(k=>tr[t*3+k]);if(!k3.some(v=>own0[v]>=0))continue;const n0=tn(t,P0),n1=tn(t,P);if(dot(n0,n1)>.25*len(n0)*len(n1)&&len(n1)>.1*len(n0))continue;bad++;for(const v of k3)if(own0[v]>=0){if(ringH.has(v)&&it<11){const h=ringH.get(v),q=S[own0[v]],h0=dot(sub(T0[v],q.c),q.a);P[v]=atH(q,T0[v],h);if(it<5)continue;/* this ring cannot be reached here: let the whole loop go back to its own shape */let c=v;do{ringH.delete(c);P[c]=CF.project(q,P[c].map((x,j)=>(x+H[c][j])/2));c=nx.get(c)}while(c!==v);continue}P[v]=CF.project(S[own0[v]],P[v].map((x,j)=>(x+T0[v][j])/2))}}if(!bad)break}
+ // fewer, longer rim edges: drop a rim point when the edge across it still follows the rim
+ say('Simplifying the outlines',.2);
+ const keep=new Map(rim.map(v=>[v,[]]));let dropped=0;const crv=(s,a,b,n)=>{const o=[a];let hh=null;if(s.t==='cone'||s.t==='cyl'){const h0=dot(sub(a,s.c),s.a),h1=dot(sub(b,s.c),s.a);if(Math.abs(h0-h1)<1e-6)hh=(h0+h1)/2}for(let i=1;i<n;i++){const p=a.map((x,j)=>x+(b[j]-x)*i/n);o.push(hh===null?CF.project(s,p):atH(s,p,hh))}o.push(b);return o};
+ const segD=(p,C)=>{let m=1e9;for(let i=0;i+1<C.length;i++){const d=sub(C[i+1],C[i]),L=dot(d,d)||1e-18,t=Math.max(0,Math.min(1,dot(sub(p,C[i]),d)/L));m=Math.min(m,len(sub(p,add(C[i],d,t))))}return m};
+ const lat=o.rim||.05,sagM=Math.min(.06,tolR*.4),turn=s=>s.t==='plane'?1e9:s.t==='sph'?s.r:0;
+ for(let pass=0;pass<14;pass++){let ch=0;const used=new Set();for(const v of rim){if(!nx.has(v)||used.has(v))continue;const a=pv.get(v),b=nx.get(v);if(a===b||nx.get(b)===a||used.has(a)||used.has(b))continue;const s=S[own0[v]],C=crv(s,P[a],P[b],6);if(s.t!=='plane'){const mid=P[a].map((x,j)=>(x+P[b][j])/2);if(len(sub(C[3],mid))>sagM)continue}if(len(sub(P[a],P[b]))>(o.maxEdge||12))continue;
+   const pts=[P[v],...keep.get(a).filter(()=>true),...keep.get(v)];if(pts.some(p=>segD(p,C)>lat))continue;
+   // merge v into a neighbour: the one that keeps the triangles healthiest
+   const tiny=Math.min(len(sub(P[v],P[a])),len(sub(P[v],P[b])))<.05;let bt=null,bq=tiny?-.5:.15;for(const to of[a,b]){const F1=vf[v].filter(t=>alive[t]),F2=vf[to].filter(t=>alive[t]);const ring=(fs,c)=>{const s=new Set();for(const t of fs)for(let k=0;k<3;k++)if(tr[t*3+k]!==c)s.add(tr[t*3+k]);return s};const r1=ring(F1,v),r2=ring(F2,to);let cm=0;for(const x of r1)if(r2.has(x))cm++;if(cm!==1)continue;let q=1;for(const t of F1){if([0,1,2].some(k=>tr[t*3+k]===to))continue;const n0=tn(t,P),n1=tn(t,P,v,P[to]),l0=len(n0),l1=len(n1);let L=0;for(let k=0;k<3;k++){const x=tr[t*3+k]===v?P[to]:P[tr[t*3+k]],y=tr[t*3+(k+1)%3]===v?P[to]:P[tr[t*3+(k+1)%3]];L=Math.max(L,len(sub(x,y)))}const c=l0&&l1?dot(n0,n1)/l0/l1:-1,L0=Math.max(...[0,1,2].map(k=>len(sub(P[tr[t*3+k]],P[tr[t*3+(k+1)%3]]))));/* a crumb of a triangle has no direction worth keeping */q=Math.min(q,c<.5&&!(l0<.01*L0*L0||L0<.06)?-1:l1/(L*L))}if(q>bq){bq=q;bt=to}}
+   if(bt===null)continue;for(const t of vf[v]){if(!alive[t])continue;if([0,1,2].some(k=>tr[t*3+k]===bt)){alive[t]=0;continue}for(let k=0;k<3;k++)if(tr[t*3+k]===v)tr[t*3+k]=bt;vf[bt].push(t)}vf[v]=[];
+   keep.get(a).push(P[v],...keep.get(v));nx.set(a,b);pv.set(b,a);nx.delete(v);pv.delete(v);used.add(a);used.add(b);ch++;dropped++}
+  if(!ch)break}
+ // the remainder: as few triangles as the allowed distance permits, rims untouched
+ say('Thinning out the rest of the part',.3);
+ const M1={verts:new Float64Array(P.flat()),tris:new Uint32Array(tr.filter((_,i)=>alive[(i/3)|0]))};const rimKey=new Map();const kk=p=>p.map(x=>Math.round(x*1e7)).join();for(const v of nx.keys())rimKey.set(kk(P[v]),v);
+ const thin=(m,t,a,b)=>Core.simplify(m,{target:0,tol:t,lockBox:true,sharpDeg:0,onProgress:p=>say('Thinning out the rest of the part',a+(b-a)*p)}).mesh;
+ // thinning only watches the corners, so a long facet can bridge a groove: measure their middles too, and keep more detail around those that do
+ const offs=m=>{const O=[],V=m.verts,T=m.tris,g=[0,0,0,0];for(let t=0;t<T.length;t+=3){const p=[0,1,2].map(k=>[V[T[t+k]*3],V[T[t+k]*3+1],V[T[t+k]*3+2]]);let w=0,at=null;for(const[a,b,c]of[[1/3,1/3,1/3],[.5,.5,0],[0,.5,.5],[.5,0,.5],[.6,.2,.2],[.2,.6,.2],[.2,.2,.6]]){const q=[0,1,2].map(j=>p[0][j]*a+p[1][j]*b+p[2][j]*c),d=Math.abs(Core.signedDist(X.grid,q[0],q[1],q[2],g));if(d>w){w=d;at=q}}if(w>1.4*tolR)O.push([at,Math.max(len(sub(p[0],p[1])),len(sub(p[1],p[2])),len(sub(p[2],p[0])))])}return O};
+ let s1=M1;if(tolR>0){const A=thin(M1,tolR*.35,.3,.42);s1=thin(A,tolR*.65,.42,.5);const zone=new Uint8Array(A.tris.length/3);let prev=1e9;for(let it=0;it<4;it++){const bad=offs(s1);if(!bad.length||bad.length>=prev)break;prev=bad.length;const V=A.verts,T=A.tris;for(let t=0;t<T.length;t+=3){if(zone[t/3])continue;const c=[0,1,2].map(j=>(V[T[t]*3+j]+V[T[t+1]*3+j]+V[T[t+2]*3+j])/3);for(const[q,L]of bad)if(len(sub(c,q))<Math.max(.45*L,1)){zone[t/3]=1;break}}
+   const inn=[],ou=[];for(let t=0;t<zone.length;t++)(zone[t]?inn:ou).push(T[t*3],T[t*3+1],T[t*3+2]);const B=thin({verts:V,tris:new Uint32Array(ou)},tolR*.65,.5,.55),VV=Array.from(B.verts),TT=Array.from(B.tris),mp=new Map();for(let i=0;i<VV.length/3;i++)mp.set(kk(VV.slice(i*3,i*3+3)),i);for(const v of inn){const p=[V[v*3],V[v*3+1],V[v*3+2]],k=kk(p);let i=mp.get(k);if(i===undefined){i=VV.length/3;VV.push(...p);mp.set(k,i)}TT.push(i)}s1={verts:new Float64Array(VV),tris:new Uint32Array(TT)}}}
+ const W=[];for(let i=0;i<s1.verts.length/3;i++)W.push([s1.verts[i*3],s1.verts[i*3+1],s1.verts[i*3+2]]);let U=Array.from(s1.tris);
+ const at=new Map();W.forEach((p,i)=>{const v=rimKey.get(kk(p));if(v!==undefined)at.set(i,v)});const back=new Map();for(const[i,v]of at)back.set(v,i);
+ const rimE=new Map();for(const[a,b]of nx){const i=back.get(a),j=back.get(b);if(i===undefined||j===undefined)throw new Error('a rim point was lost while thinning');rimE.set(i+'_'+j,own0[a])}
+ // a facet may carry only one curved edge
+ const isC=r=>S[r].t!=='plane';{const O=[];for(let t=0;t<U.length;t+=3){let c=0;for(let k=0;k<3;k++){const r=rimE.get(U[t+k]+'_'+U[t+(k+1)%3]);if(r!==undefined&&isC(r))c++}if(c>1){const m=W.length;W.push([0,1,2].map(j=>(W[U[t]][j]+W[U[t+1]][j]+W[U[t+2]][j])/3));for(let k=0;k<3;k++)O.push(U[t+k],U[t+(k+1)%3],m)}else O.push(U[t],U[t+1],U[t+2])}U=O}
+ // a picked face that runs out to a needle point: cut the point off, a facet takes its place
+ let trimmed=0;{for(let pass=0;pass<40;pass++){const nn=new Map(),pp=new Map();for(const k of rimE.keys()){const[a,b]=k.split('_').map(Number);nn.set(a,b);pp.set(b,a)}let ch=0;const used=new Set();const ln=new Map();for(const s0 of nn.keys()){if(ln.has(s0))continue;const l=[];let c=s0;do{l.push(c);c=nn.get(c)}while(c!==s0&&l.length<1e6);for(const v of l)ln.set(v,l.length)}
+   for(const[v,b]of nn){const a=pp.get(v);if(used.has(a)||used.has(v)||used.has(b)||ln.get(v)<8||rimE.has(a+'_'+b)||rimE.has(b+'_'+a))continue;const q=rimE.get(v+'_'+b),d1=sub(W[a],W[v]),d2=sub(W[b],W[v]),cs=dot(d1,d2)/(len(d1)*len(d2)||1);if(cs<.8)continue;const N=CF.nrm(S[q],W[v]).map(x=>x*S[q].sg);if(dot(cross(sub(W[v],W[a]),sub(W[b],W[v])),N)>=0)continue;
+    rimE.delete(a+'_'+v);rimE.delete(v+'_'+b);rimE.set(a+'_'+b,q);U.push(a,b,v);used.add(a).add(v).add(b);ln.set(a,ln.get(a)-1);ch++;trimmed++}
+   if(!ch)break}}
+ // a facet that is nearly a line: its far corner sits on its own long side, so split the neighbour there instead
+ const sliver=()=>{let n=0;for(let pass=0;pass<12;pass++){const em=new Map();for(let t=0;t<U.length;t+=3)for(let k=0;k<3;k++)em.set(U[t+k]+'_'+U[t+(k+1)%3],t);const dirty=new Set(),dead=new Set();let ch=0;
+   for(let t=0;t<U.length;t+=3){if(dirty.has(t))continue;let k=0,L=0;for(let j=0;j<3;j++){const l=len(sub(W[U[t+j]],W[U[t+(j+1)%3]]));if(l>L){L=l;k=j}}const a=U[t+k],b=U[t+(k+1)%3],c=U[t+(k+2)%3],h=len(cross(sub(W[b],W[a]),sub(W[c],W[a])))/(L||1);if(h>.012)continue;const u=em.get(b+'_'+a);if(u===undefined||dirty.has(u)||rimE.has(a+'_'+b))continue;const d=[0,1,2].map(j=>U[u+j]).find(v=>v!==a&&v!==b);if(d===c||em.has(c+'_'+d)||em.has(d+'_'+c))continue;
+    const hh=(x,y,z)=>{const A=W[x],B=W[y],D=W[z];return len(cross(sub(B,A),sub(D,A)))/Math.max(len(sub(A,B)),len(sub(B,D)),len(sub(D,A)),1e-12)};const n0=norm(cross(sub(W[a],W[b]),sub(W[d],W[b]))),n1=norm(cross(sub(W[d],W[a]),sub(W[c],W[a]))),n2=norm(cross(sub(W[b],W[d]),sub(W[c],W[d])));if(Math.min(hh(a,d,c),hh(d,b,c))<h*1.05)continue;if(hh(d,b,c)>.01&&hh(a,d,c)>.01&&(dot(n0,n1)<.3||dot(n0,n2)<.3))continue;
+    U[t]=a;U[t+1]=d;U[t+2]=c;U[u]=d;U[u+1]=b;U[u+2]=c;dirty.add(t).add(u);ch++;n++}
+   if(!ch)break}return n};const flat0=sliver();
+ // a thin facet on a curved rim can turn inside out where the curve bulges past its far corner: swap a diagonal, or shorten that stretch of rim
+ const bend=(a,b,c)=>{const r=rimE.get(a+'_'+b);if(r===undefined||!isC(r))return 1;const C=crv(S[r],W[a],W[b],6),n=cross(sub(W[b],W[a]),sub(W[c],W[a])),ln=len(n);if(!(ln>1e-9))return -1;let g=1;for(let i=0;i<=6;i++){const d=sub(C[Math.min(6,i+1)],C[Math.max(0,i-1)]),q=cross(d,sub(W[c],C[i]));if(i===0||i===6||len(q)>1e-12)g=Math.min(g,dot(q,n)/((len(q)||1)*ln))}return g};
+ const shape=(a,b,c)=>{const n=len(cross(sub(W[b],W[a]),sub(W[c],W[a]))),L=Math.max(len(sub(W[a],W[b])),len(sub(W[b],W[c])),len(sub(W[c],W[a])));return n/(L*L||1)};let mended=0;
+ for(let pass=0;pass<10;pass++){const em=new Map();for(let t=0;t<U.length;t+=3)for(let k=0;k<3;k++)em.set(U[t+k]+'_'+U[t+(k+1)%3],t);const dirty=new Set();let ch=0;const extra=[];const N0=U.length;
+  for(let t=0;t<N0;t+=3){if(dirty.has(t))continue;for(let k=0;k<3;k++){const a=U[t+k],b=U[t+(k+1)%3],c=U[t+(k+2)%3],r=rimE.get(a+'_'+b);if(r===undefined||!isC(r))continue;const thin=shape(a,b,c);if(bend(a,b,c)>.25&&thin>.16)continue;
+    // swap with the neighbour across either free side
+    let best=null,bs=Math.max(.02,shape(a,b,c)*1.5);for(const[x,y]of[[b,c],[c,a]]){const u=em.get(y+'_'+x);if(u===undefined||u===t||dirty.has(u)||rimE.has(x+'_'+y))continue;const d=[0,1,2].map(j=>U[u+j]).find(v=>v!==x&&v!==y);if(em.has(x===b?a+'_'+d:b+'_'+d)||em.has(x===b?d+'_'+a:d+'_'+b))continue;const A=[a,b,d],B=x===b?[a,d,c]:[d,b,c];const n0=norm(cross(sub(W[U[u+1]],W[U[u]]),sub(W[U[u+2]],W[U[u]]))),nA=norm(cross(sub(W[A[1]],W[A[0]]),sub(W[A[2]],W[A[0]]))),nB=norm(cross(sub(W[B[1]],W[B[0]]),sub(W[B[2]],W[B[0]])));if(dot(nA,n0)<.5||dot(nB,n0)<.5)continue;let okk=true;for(const Q of[A,B])for(let j=0;j<3;j++)if(bend(Q[j],Q[(j+1)%3],Q[(j+2)%3])<.3)okk=false;const rims=Q=>[0,1,2].filter(j=>{const z=rimE.get(Q[j]+'_'+Q[(j+1)%3]);return z!==undefined&&isC(z)}).length;if(!okk||rims(A)>1||rims(B)>1)continue;const q=Math.min(shape(...A),shape(...B));if(q>bs){bs=q;best=[u,A,B]}}
+    if(best){const[u,A,B]=best;for(let j=0;j<3;j++){U[t+j]=A[j];U[u+j]=B[j]}dirty.add(t).add(u);ch++;mended++;break}
+    if(bend(a,b,c)<=.25&&len(sub(W[a],W[b]))>.02){const m=W.length,C=crv(S[r],W[a],W[b],2);W.push(C[1]);rimE.delete(a+'_'+b);rimE.set(a+'_'+m,r);rimE.set(m+'_'+b,r);U[t]=a;U[t+1]=m;U[t+2]=c;extra.push(m,b,c);dirty.add(t);ch++;mended++;break}}}
+  for(const v of extra)U.push(v);if(!ch)break}
+ const flat1=sliver();
+ // ---- model
+ const E=new Map(),edge=(a,b)=>{const k=a<b?a+'_'+b:b+'_'+a;let e=E.get(k);if(!e){e={a,b,k:'line'};E.set(k,e)}return[e,e.a===a?1:-1]};const faces=[],loopsOf=picks.map(()=>new Map());
+ for(let t=0;t<U.length;t+=3){const v=[U[t],U[t+1],U[t+2]],p=v.map(i=>W[i]);const n=cross(sub(p[1],p[0]),sub(p[2],p[0]));const L=[];let ce=null,ck=0;for(let k=0;k<3;k++){const a=v[k],b=v[(k+1)%3],[e,s]=edge(a,b);const r=rimE.get(a+'_'+b);if(r!==undefined){e.r=r;loopsOf[r].set(b,a);if(isC(r)){const C=crv(S[r],W[e.a],W[e.b],6),mid=W[e.a].map((x,j)=>(x+W[e.b][j])/2);if(len(sub(C[3],mid))>2e-6||Math.max(...C.slice(1,-1).map(p=>segD(p,[W[e.a],W[e.b]])))>2e-6){e.k='spl';e.P=C;{const h=1e-4,A=W[e.a],B=W[e.b],c=t=>{const a=A.map((x,j)=>x+(B[j]-x)*t),z=S[r];let hh=null;if(z.t!=='sph'){const h0=dot(sub(A,z.c),z.a),h1=dot(sub(B,z.c),z.a);if(Math.abs(h0-h1)<1e-6)hh=(h0+h1)/2}return hh===null?CF.project(z,a):atH(z,a,hh)};const d=(t,s)=>{const a=c(t),b=c(t+s*h),q=c(t+2*s*h);return a.map((x,j)=>(-3*x+4*b[j]-q[j])/(2*h)*s)};e.B=clamp(C,d(0,1),d(1,-1))}ce=e;ck=k}}}L.push([e,s])}
+  faces.push({v,L,n,ce,apex:ce?W[v[(ck+2)%3]]:null})}
+ const PF=picks.map((p,r)=>{const m=new Map(loopsOf[r]),L=[];while(m.size){const s=m.keys().next().value,l=[];let c=s;do{const d=m.get(c);if(d===undefined)throw new Error('an outline did not close');m.delete(c);l.push(edge(c,d));c=d}while(c!==s);L.push(l)}return{S:p.S,loops:L}}).map((x,i)=>({...x,pick:i})).filter(x=>x.loops.length);
+ return{W,E,faces,PF,stats:{facets:faces.length,ruled:faces.filter(f=>f.ce).length,picked:PF.length,rimEdges:nx.size,rings:ringH.size?1:0,mended,undone,trimmed,slivers:flat0+flat1,dropped,lost:picks.length-PF.length}}}
+// a cubic spline through evenly spaced points with its end directions given: far closer to the true curve than one left loose at the ends
+const Bas=(n,i,p,u)=>{const K=[0,0,0,0];for(let j=1;j<n;j++)K.push(j);K.push(n,n,n,n);const f=(i,p)=>{if(!p)return u>=K[i]&&u<K[i+1]?1:0;const a=K[i+p]-K[i],b=K[i+p+1]-K[i+1];return(a?(u-K[i])/a*f(i,p-1):0)+(b?(K[i+p+1]-u)/b*f(i+1,p-1):0)};return f(i,p)};
+function clamp(P,t0,t1){const n=P.length-1,C=Array(n+3);C[0]=P[0];C[1]=add(P[0],t0,1/3/n);C[n+2]=P[n];C[n+1]=add(P[n],t1,-1/3/n);const m=n-1,A=[],B=[[],[],[]];for(let j=1;j<n;j++){const row=Array(m).fill(0);let q=P[j].slice();for(let i=0;i<n+3;i++){const b=Bas(n,i,3,j);if(!b)continue;if(i>=2&&i<=n)row[i-2]=b;else q=add(q,C[i],-b)}A.push(row);for(let k=0;k<3;k++)B[k].push(q[k])}
+ const X=B.map(b=>CF.solve(A,b));for(let i=2;i<=n;i++)C[i]=[X[0][i-2],X[1][i-2],X[2][i-2]];const k=[];for(let i=0;i<=n;i++)k.push(i/n);return{C,k,m:k.map((_,i)=>i===0||i===n?4:1)}}
+// ---- STEP
+function step(M,name){let q=0;const out=[],id=s=>{out.push('#'+(++q)+'='+s+';');return'#'+q},R=x=>(Math.abs(x)<1e-12?0:x).toFixed(9).replace(/0+$/,''),pt=p=>id(`CARTESIAN_POINT('',(${p.map(R).join(',')}))`),dr=d=>id(`DIRECTION('',(${norm(d).map(x=>{const s=(Math.abs(x)<1e-15?0:x).toFixed(14).replace(/0+$/,'');return s}).join(',')}))`),ax=(p,z,x)=>id(`AXIS2_PLACEMENT_3D('',${pt(p)},${dr(z)},${dr(x||perp(z))})`);
+ const vp=new Map(),cp=i=>{let r=vp.get(i);if(!r){const c=pt(M.W[i]);r=[c,id(`VERTEX_POINT('',${c})`)];vp.set(i,r)}return r};
+ const ed=e=>{if(e.id)return e.id;const[ca,a]=cp(e.a),[,b]=cp(e.b);if(e.k==='line'){const d=sub(M.W[e.b],M.W[e.a]);return e.id=id(`EDGE_CURVE('',${a},${b},${id(`LINE('',${ca},${id(`VECTOR('',${dr(d)},1.)`)})`)},.T.)`)}
+  const B=e.B;e.bp=B.C.map(pt);e.kn=`(${B.m.join(',')})`;e.ks=`(${B.k.map(x=>x.toFixed(12).replace(/0+$/,'')).join(',')})`;return e.id=id(`EDGE_CURVE('',${a},${b},${id(`B_SPLINE_CURVE_WITH_KNOTS('',3,(${e.bp.join(',')}),.UNSPECIFIED.,.F.,.F.,${e.kn},${e.ks},.UNSPECIFIED.)`)},.T.)`)};
+ const lp=l=>id(`EDGE_LOOP('',(${l.map(([e,s])=>id(`ORIENTED_EDGE('',*,*,${ed(e)},${s>0?'.T.':'.F.'})`)).join(',')}))`);
+ const seam=(f,a,c)=>{const e=perp(a),g=cross(a,e),TW=2*Math.PI,A=[];for(const l of f.loops)for(const[x]of l)for(const p of x.P||[M.W[x.a],M.W[x.b]]){const v=sub(p,c);A.push(Math.atan2(dot(v,g),dot(v,e)))}A.sort((x,y)=>x-y);let bg=A[0]+TW-A[A.length-1],at=A[A.length-1]+bg/2;for(let i=1;i<A.length;i++)if(A[i]-A[i-1]>bg){bg=A[i]-A[i-1];at=A[i-1]+bg/2}return add(e.map(x=>x*Math.cos(at)),g,Math.sin(at))};
+ const ids=[];for(const f of M.PF){const S=f.S;let sf,ss=S.sg>0?'.T.':'.F.';if(S.t==='plane'){ss='.T.';const n=S.n.map(x=>x*S.sg);sf=id(`PLANE('',${ax(S.n.map(x=>x*S.d),n)})`)}else if(S.t==='cyl')sf=id(`CYLINDRICAL_SURFACE('',${ax(S.c,S.a,seam(f,S.a,S.c))},${R(S.r)})`);else if(S.t==='cone')sf=id(`CONICAL_SURFACE('',${ax(S.c,S.k>0?S.a:S.a.map(x=>-x),seam(f,S.a,S.c))},${R(S.r)},${R(Math.atan(Math.abs(S.k)))})`);else{let mm=[0,0,0];for(const l of f.loops)for(const[x]of l)mm=add(mm,norm(sub(M.W[x.a],S.c)));const g=len(mm)>1e-6,z=g?perp(norm(mm)):[0,0,1];sf=id(`SPHERICAL_SURFACE('',${ax(S.c,z,g?mm.map(x=>-x):undefined)},${R(S.r)})`)}
+  ids.push(id(`ADVANCED_FACE('pick${f.pick+1}',(${f.loops.map(l=>id(`FACE_BOUND('',${lp(l)},.T.)`)).join(',')}),${sf},${ss})`))}
+ for(const f of M.faces){let sf,ss='.T.';const L=lp(f.L);if(f.ce){const e=f.ce,a=pt(f.apex),m=e.P,g=cross(sub(m[m.length-1],m[0]),sub(f.apex,m[3]));ss=dot(g,f.n)>0?'.T.':'.F.';sf=id(`B_SPLINE_SURFACE_WITH_KNOTS('',3,1,(${e.bp.map(c=>`(${c},${a})`).join(',')}),.UNSPECIFIED.,.F.,.F.,.F.,${e.kn},(2,2),${e.ks},(0.,1.),.UNSPECIFIED.)`)}else sf=id(`PLANE('',${id(`AXIS2_PLACEMENT_3D('',${cp(f.v[0])[0]},${dr(f.n)},${dr(sub(M.W[f.v[1]],M.W[f.v[0]]))})`)})`);ids.push(id(`ADVANCED_FACE('',(${id(`FACE_OUTER_BOUND('',${L},.T.)`)}),${sf},${ss})`))}
+ const sh=id(`MANIFOLD_SOLID_BREP('${name}',${id(`CLOSED_SHELL('',(${ids.join(',')}))`)})`);const mm=id(`(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.))`),rd=id(`(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.))`),sr=id(`(NAMED_UNIT(*)SI_UNIT($,.STERADIAN.)SOLID_ANGLE_UNIT())`),un=id(`UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-03),${mm},'distance_accuracy_value','')`),cx=id(`(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((${un}))GLOBAL_UNIT_ASSIGNED_CONTEXT((${mm},${rd},${sr}))REPRESENTATION_CONTEXT('',''))`);
+ const rp=id(`ADVANCED_BREP_SHAPE_REPRESENTATION('${name}',(${ax([0,0,0],[0,0,1],[1,0,0])},${sh}),${cx})`),ac=id(`APPLICATION_CONTEXT('automotive design')`);id(`APPLICATION_PROTOCOL_DEFINITION('international standard','automotive_design',2000,${ac})`);const pr=id(`PRODUCT('${name}','${name}','',(${id(`PRODUCT_CONTEXT('',${ac},'mechanical')`)}))`),pd=id(`PRODUCT_DEFINITION('design','',${id(`PRODUCT_DEFINITION_FORMATION('','',${pr})`)},${id(`PRODUCT_DEFINITION_CONTEXT('part definition',${ac},'design')`)})`);id(`SHAPE_DEFINITION_REPRESENTATION(${id(`PRODUCT_DEFINITION_SHAPE('','',${pd})`)},${rp})`);
+ return`ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('Picked faces rebuilt from a scan'),'2;1');\nFILE_NAME('${name}.step','',(''),(''),'','Stepper','');\nFILE_SCHEMA(('AUTOMOTIVE_DESIGN { 1 0 10303 214 1 1 1 1 }'));\nENDSEC;\nDATA;\n${out.join('\n')}\nENDSEC;\nEND-ISO-10303-21;\n`}
+// which picked face is this one? the reader shuffles the order, so go by corner points
+const who=M=>{const k=p=>p.map(x=>Math.floor(x*200)).join(),m=new Map(),look=p=>{const z=new Set();let hit=false;const o=p.map(x=>[...new Set([Math.floor((x-1e-3)*200),Math.floor((x+1e-3)*200)])]);for(const a of o[0])for(const b of o[1])for(const c of o[2]){const q=m.get(a+','+b+','+c);if(q){hit=true;for(const i of q)z.add(i)}}return hit?z:null};M.PF.forEach((f,i)=>{for(const l of f.loops)for(const[e]of l)for(const v of[e.a,e.b]){const q=k(M.W[v]);if(!m.has(q))m.set(q,new Set());m.get(q).add(i)}});return pts=>{if(pts.length<=3)return -1;const n=new Map();let miss=0;/* a full round face gets a hidden seam with points of its own */for(const p of pts){const z=look(p);if(!z){miss++;continue}for(const i of z)n.set(i,(n.get(i)||0)+1)}let b=-1,bn=0;for(const[i,c]of n)if(c>bn){bn=c;b=i}return bn>3&&bn===pts.length-miss&&miss<=Math.max(4,pts.length*.2)?b:-1}};
+return{who,Bas,prep,auto,grow,seedAt,build,step,areaOf,measure}})();
+</script>
+<script id="pickWorkerSrc" type="text/plain">
+// worker side: repair once, then answer clicks, then build
+let X=null,picks=new Map(),orig=null,repaired="",oc=null,ptol=.15;
+const blockOf=skip=>{const b=new Uint8Array(X.G.F);for(const[i,p]of picks)if(i!==skip)for(const f of p.fs)b[f]=1;return b};
+const show=(id,g)=>{const n=g.fs.length,pos=new Float32Array(n*9),T=X.mesh.tris,V=X.mesh.verts;for(let i=0;i<n;i++)for(let k=0;k<3;k++){const v=T[g.fs[i]*3+k]*3;for(let j=0;j<3;j++)pos[i*9+k*3+j]=V[v+j]}return{id,m:g.m,pos}};
+const corners=f=>{const m=new Map(),ex=new oc.TopExp_Explorer(f,oc.TopAbs_ShapeEnum.TopAbs_VERTEX,oc.TopAbs_ShapeEnum.TopAbs_SHAPE);for(;ex.More();ex.Next()){const p=oc.BRep_Tool.Pnt(oc.TopoDS.Vertex(ex.Current())),q=[p.X(),p.Y(),p.Z()];m.set(q.map(x=>Math.round(x*2e3)).join(),q)}return[...m.values()]};
+async function checkStep(text,M){const who=PartPick.who(M),faceOf=new Map();oc.FS.writeFile("/p.step",text);const rd=new oc.STEPControl_Reader();if(String(rd.ReadFile("/p.step")).indexOf("RetDone")<0)throw new Error("the CAD engine could not read the file");rd.TransferRoots(new oc.Message_ProgressRange());const s=rd.OneShape(),E=oc.TopAbs_ShapeEnum,each=(t,fn)=>{const ex=new oc.TopExp_Explorer(s,t,E.TopAbs_SHAPE);for(;ex.More();ex.Next())fn(ex.Current())};const an=new oc.BRepCheck_Analyzer(s,true,false);let sol=0;const F=[],bad=[];each(E.TopAbs_SOLID,()=>sol++);each(E.TopAbs_FACE,f=>{const i=F.length<M.PF.length*40+4e4?who(corners(f)):-1;if(i>=0)faceOf.set(i,f);if(!an.IsValid(f))bad.push(i);F.push(f)});const gp=new oc.GProp_GProps();oc.BRepGProp.VolumeProperties(s,gp,false,false,false);return{ok:an.IsValid()&&sol===1,sol,F,faceOf,bad,vol:gp.Mass()}}
+self.onmessage=async e=>{const d=e.data,re=d.re,post=(m,p)=>self.postMessage({re,progress:{m,p}});try{
+ if(d.op==="prep"){orig=d.mesh;picks.clear();post("Reading the scan",.1);const was=Core.analyze(orig);let m=orig;const r=Core.runPipeline(orig,[{op:"islands",pct:1},{op:"holes",maxEdges:200,repair:true,gap:.1}],()=>post("Repairing the scan",.3));m=r.mesh;const q=(r.report||[]).find(x=>x.op==="islands");if(!Core.analyze(m).closed)throw new Error("this scan could not be closed into a solid. Fix its open edges first (see the Open edges marker)");
+  X=PartPick.prep(m);self.postMessage({re,done:{tris:m.tris.length/3,lost:q&&q.after<q.before?q.note:"",fixed:was.open+was.nonman+was.flipped}});return}
+ if(d.op==="grow"){const b=blockOf(d.redo?d.id:undefined),seed=d.p?PartPick.seedAt(X,d.p):picks.get(d.id).seed;let g=PartPick.grow(X,seed,d.tol,d.type,b);if(g.err){self.postMessage({re,done:{err:g.err}});return}g.seed=seed;picks.set(d.id,g);self.postMessage({re,done:show(d.id,g)});return}
+ if(d.op==="drop"){picks.delete(d.id);self.postMessage({re,done:1});return}
+ if(d.op==="auto"){const A=PartPick.auto(X,d.tol,{max:d.max,min:undefined,post:p=>post("Looking for clean shapes",p)});picks.clear();self.postMessage({re,done:A.map((g,i)=>{const id=d.first+i;g.seed=g.fs[g.fs.length>>1];picks.set(id,g);return show(id,g)})});return}
+ if(d.op==="build"){const t0=Date.now();if(!oc){post("Loading the CAD engine",.02);const u=URL.createObjectURL(new Blob([d.glue],{type:"text/javascript"}));oc=await(await import(u)).default({locateFile:()=>URL.createObjectURL(new Blob([d.wasm],{type:"application/wasm"})),print:()=>{},printErr:()=>{}})}
+  const ids=d.ids.filter(i=>picks.has(i));let best=null,tries=[],use=ids.slice(),left=[];
+  for(const o of[{},{smooth:12,slide:.25},{rest:.85},{smooth:0,ring:0}]){let M,c,text;try{M=PartPick.build(X,use.map(i=>picks.get(i)),{rest:d.rest*(o.rest||1),smooth:o.smooth,slide:o.slide,ring:o.ring,post});post("Writing the STEP",.6);text=PartPick.step(M,d.name);post("Checking the solid in the CAD engine",.68);c=await checkStep(text,M)}catch(x){tries.push({error:String(x.message||x)});continue}
+   const fine=c.ok&&Math.abs(c.vol/Core.analyze(X.mesh).volume-1)<.05;tries.push({ok:fine,bad:c.bad.length,badPicks:c.bad.filter(i=>i>=0).map(i=>use[M.PF[i].pick]),faces:c.F.length,vol:c.vol});if(!best||fine||c.bad.length<best.c.bad.length)best={M,c,text,fine};if(fine)break;
+   // a picked face that keeps failing is left out rather than spoiling the whole part
+   const b=tries[tries.length-1].badPicks;if(b.length&&tries.length>1){left.push(...b);use=use.filter(i=>!b.includes(i))}}
+  if(!best)throw new Error(tries[0].error||"nothing could be built");const{M,c,text,fine}=best;
+  post("Drawing the result",.85);let missing=0;const verts=[],tris=[],own=[],kind={};const put=p=>{verts.push(p[0],p[1],p[2]);return verts.length/3-1};const at=M.W.map(put);for(const f of M.faces){tris.push(at[f.v[0]],at[f.v[1]],at[f.v[2]]);own.push(-1)}
+  for(let i=0;i<M.PF.length;i++){if(!c.faceOf.has(i)){missing++;continue}const f=oc.TopoDS.Face(c.faceOf.get(i));kind[i]=M.PF[i].S.t;new oc.BRepMesh_IncrementalMesh(f,.05,false,.15,false);const loc=new oc.TopLoc_Location(),h=oc.BRep_Tool.Triangulation(f,loc,0),t=h&&(h.get?h.get():h);if(!t||(h.IsNull&&h.IsNull()))continue;const k=verts.length/3,rev=String(f.Orientation()).indexOf("REVERSED")>=0;for(let j=1;j<=t.NbNodes();j++){const p=t.Node(j);put([p.X(),p.Y(),p.Z()])}for(let j=1;j<=t.NbTriangles();j++){const x=t.Triangle(j),a=x.Value(1)-1,b=x.Value(2)-1,z=x.Value(3)-1;tris.push(k+a,k+(rev?z:b),k+(rev?b:z));own.push(i)}}
+  post("Measuring against the scan",.92);const view={verts:new Float32Array(verts),tris:new Uint32Array(tris),own:new Int32Array(own),kind};const g=Core.buildGrid({verts:Float64Array.from(view.verts),tris:view.tris}),n=orig.verts.length/3,st=Math.max(1,Math.floor(n/40000)),ds=[],o4=[0,0,0,0];for(let i=0;i<n;i+=st)ds.push(Math.abs(Core.signedDist(g,orig.verts[i*3],orig.verts[i*3+1],orig.verts[i*3+2],o4)));ds.sort((a,b)=>a-b);const Q=x=>ds[Math.min(ds.length-1,Math.floor(ds.length*x))];
+  const mv=Core.analyze(X.mesh).volume;self.postMessage({re,done:{fine,data:new TextEncoder().encode(text),view,stats:{...M.stats,faces:c.F.length},bad:c.bad.length,missing,left,tries,vol:c.vol/mv-1,scan:{p50:Q(.5),p95:Q(.95),p99:Q(.99),max:Q(1)},ms:Date.now()-t0}});return}
+}catch(x){self.postMessage({re,error:String(x&&x.message||x)})}};
+</script>
 <script id="holdSrc" type="text/plain">
 
 // Does a STEP file hold up when it is worked on? Opens it the way a CAD program would, then cuts, drills and extrudes it.
@@ -10811,7 +11023,7 @@ Sd.Ba(),H.Jc=!1,Module.onRuntimeInitialized?.(),Aa())}());;return Module}export 
   /* ---------------- session log ---------------- */
   // Numbers and text only (no scan geometry): what you did, what each stage took, what came out, what went wrong, and how
   // the page itself behaved (frame times, resizes, long freezes). Save it from the Session log card and send it along.
-  const APP_VERSION = "v110";
+  const APP_VERSION = "v111";
   { const vb = document.getElementById("verBadge"); if (vb) vb.textContent = APP_VERSION; }
   const Log = (() => {
     const MAX = 700, KEY = "m2s-log", ev = [], T0 = performance.now(), started = new Date();
@@ -11634,6 +11846,7 @@ self.onmessage = (e) => {
     grid.rotation.x = Math.PI / 2;
     grid.position.set((b.min[0] + b.max[0]) / 2, (b.min[1] + b.max[1]) / 2, b.min[2]);
     add(grid, true, false);
+    if (state.pp) ppDraw();
     drawMarks();
     $("scale").hidden = !(view === "dev" && res);
     $("faceKey").hidden = view !== "faces";
@@ -11924,12 +12137,14 @@ self.onmessage = (e) => {
     el.addEventListener("pointerup", (e) => {
       const facesMode = !state.measuring && !(state.fill && state.fill.on) && state.view === "faces" && state.result && state.result.features;
       const fillOn = state.fill && state.fill.on;
-      if ((!state.measuring && !facesMode && !fillOn) || !down || e.button !== 0) return;
+      const ppOn = state.pp && state.pp.on;
+      if ((!state.measuring && !facesMode && !fillOn && !ppOn) || !down || e.button !== 0) return;
       if (Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 4) return;
       const r = el.getBoundingClientRect();
       ray.setFromCamera({ x: ((e.clientX - r.left) / r.width) * 2 - 1, y: -((e.clientY - r.top) / r.height) * 2 + 1 }, V.camera);
       const hit = ray.intersectObjects(V.pickables, false)[0];
       if (fillOn) { if (hit) { state.fill.pts.push(hit.point.clone()); fillChanged(); } return; }
+      if (ppOn) { if (hit && !state.pp.busy) ppClick(hit.point); return; }
       if (facesMode && state.selecting) {
         if (hit) pickForGroup(hit.faceIndex, e);
         return;
@@ -12357,7 +12572,7 @@ self.onmessage = (e) => {
     if (info.closed && info.volume < 0) Core.flipAll(mesh);
     if (V) { for (const g of V.geoCache.values()) { g.dispose(); geoMeta(g).wire?.dispose(); geoMeta(g).faces?.dispose(); } V.geoCache.clear(); }
     state.original = mesh; state.origInfo = Core.analyze(mesh);
-    state.crossing = null; if (typeof curvedReset === "function") curvedReset();
+    state.crossing = null; if (typeof curvedReset === "function") curvedReset(); if (state.pp) ppReset();
     { const src = mesh; setTimeout(() => { try { if (state.original !== src) return; const c = Core.selfIntersections(src, { maxPairs: 200, ms: 6000 }); if (state.original !== src) return; state.crossing = c; Log.add("load", { stage: "self-intersections", pairs: c.pairs, complete: c.complete, ms: c.ms }); if (typeof refreshChecks === "function") refreshChecks(); } catch (e) { Log.add("error", { where: "self-intersections", msg: (e && e.message) || String(e) }); } }, 400); }
     try { const V0 = mesh.verts, T0 = mesh.tris, nF = T0.length / 3; let mn = [1e9, 1e9, 1e9], mx = [-1e9, -1e9, -1e9]; for (let i = 0; i < V0.length; i += 3) for (let k = 0; k < 3; k++) { if (V0[i+k] < mn[k]) mn[k] = V0[i+k]; if (V0[i+k] > mx[k]) mx[k] = V0[i+k]; }
       let s = 0, c = 0; for (let f = 0; f < nF; f += Math.max(1, (nF / 5000) | 0)) for (let k = 0; k < 3; k++) { const p = T0[f*3+k]*3, q = T0[f*3+(k+1)%3]*3; s += Math.hypot(V0[p]-V0[q], V0[p+1]-V0[q+1], V0[p+2]-V0[q+2]); c++; }
@@ -13305,13 +13520,14 @@ self.onmessage = async (e) => {
     if (!state.original) return;
     const tol = inMM("curTol", 0.08), name = ($("partName").value.trim().replace(/[^A-Za-z0-9_-]+/g, "_") || "part").slice(0, 60);
     if (tol > 0.7) { const el = $("curStatus"); el.className = "status err"; el.textContent = `A fit of ±${$("curTol").value} ${unit()} is far too loose (is it meant to be ${unit() === "in" ? "0.003 in" : "0.08 mm"}?). Lower it and try again.`; return; }
+    { const n = state.original.tris.length / 3; if (n > 200000 && state.curWarned !== state.original) { state.curWarned = state.original; const el = $("curStatus"); el.className = "status err"; el.textContent = `This scan has ${fmt(n)} triangles. This method needs several GB of memory and 15 minutes or more on a scan this size, and may not give a clean part. Use Pick clean areas above instead. To run it anyway, click Build curved faces again.`; Log.add("curved-warn", { tris: n }); return; } }
     curvedReset(); $("curRun").disabled = true; $("curStop").hidden = false; const say = (m, k) => { const el = $("curStatus"); el.textContent = m; el.className = "status" + (k ? " " + k : ""); };
     say("Loading the CAD engine…"); await new Promise((r) => setTimeout(r, 30));
     try {
       ocWasm = await getOcWasm((m) => say(m)); if (!ocWasm) throw new Error("the CAD engine did not load");
       // the exact stage can fail at one fit and work at the next one over, so nearby fits run side by side and the first good one wins
-      const cores = navigator.hardwareConcurrency || 4, lanes = Math.max(1, Math.min(5, cores - 2)), t0 = performance.now(), secs = () => Math.round((performance.now() - t0) / 1000);
-      const fits = [1, 1.05, 0.975, 1.025, 1.1, 0.95].map((x) => tol * x), live = new Map(), done = [], fails = [];
+      const cores = navigator.hardwareConcurrency || 4, nTri = state.original.tris.length / 3, lanes = Math.max(1, Math.min(nTri > 100000 ? 1 : nTri > 50000 ? 2 : 5, cores - 2)), t0 = performance.now(), secs = () => Math.round((performance.now() - t0) / 1000);
+      const fits = (nTri > 100000 ? [1] : [1, 1.05, 0.975, 1.025, 1.1, 0.95]).map((x) => tol * x), live = new Map(), done = [], fails = [];
       const glue = document.getElementById("ocGlue").textContent, wurl = URL.createObjectURL(new Blob([CURVED_WORKER], { type: "text/javascript" })), merge = $("curMerge").checked;
       const rank = (x) => (x.info.valid ? 0 : 1e6) + (x.info.reread ? 0 : 1e4) + (x.info.exact ? 0 : 1e3) + (x.info.offEdges || 0) * 4 + (x.info.worstOut || 0) * 100 + (x.info.kinds.facet || 0);
       const great = (x) => x.info.valid && x.info.reread && x.info.exact && (x.info.offEdges || 0) <= 2 && (x.info.worstOut || 0) <= Math.max(0.3, tol * 6) && !x.info.gaps && !x.info.odd;
@@ -13402,6 +13618,91 @@ self.onmessage = async (e) => {
   $("holdPick").addEventListener("click", () => $("holdFile").click());
   $("holdFile").addEventListener("change", (e) => { const l = [...e.target.files].map((file) => ({ name: file.name, file })); e.target.value = ""; if (l.length) holdRun(l); });
   $("holdStop").addEventListener("click", () => { if (holdEnd) holdEnd(); });
+  /* ---------------- test: true faces only where picked ---------------- */
+  const PICK_WORKER = document.getElementById("core").textContent + "\n" + document.getElementById("curvedSrc").textContent + "\n" + document.getElementById("pickSrc").textContent + "\n" + document.getElementById("pickWorkerSrc").textContent;
+  const PP = state.pp = { on: false, w: null, src: null, list: [], n: 1, re: 1, wait: new Map(), busy: false, group: null, ready: null };
+  const PP_HUE = { plane: 0x4f8fe8, cyl: 0xf0932b, cone: 0xa66bd4, sph: 0x3fb56c }, PP_WORD = { plane: "Flat", cyl: "Cylinder", cone: "Cone", sph: "Sphere" };
+  const ppSay = (m, k) => { const el = $("ppStatus"); el.textContent = m; el.className = "status" + (k ? " " + k : ""); };
+  function ppKill() { if (PP.w) PP.w.terminate(); PP.w = null; PP.ready = null; for (const [, x] of PP.wait) x.rej(new Error("stopped")); PP.wait.clear(); }
+  function ppReset() { ppKill(); PP.list = []; PP.src = null; PP.on = false; $("ppReport").textContent = ""; $("ppSave").hidden = true; ppSay("", ""); ppDraw(); ppList(); ppButtons(); }
+  function ppCall(msg, onP) {
+    if (!PP.w) { const u = URL.createObjectURL(new Blob([PICK_WORKER], { type: "text/javascript" })); PP.w = new Worker(u);
+      PP.w.onmessage = (e) => { const m = e.data, x = PP.wait.get(m.re); if (!x) return; if (m.progress) { x.onP && x.onP(m.progress.m, m.progress.p); return; } PP.wait.delete(m.re); m.error ? x.rej(new Error(m.error)) : x.res(m.done); };
+      PP.w.onerror = (e) => { const er = new Error(e.message || "the worker stopped"); ppFail(er); }; }
+    return new Promise((res, rej) => { const re = PP.re++; PP.wait.set(re, { res, rej, onP }); PP.w.postMessage({ ...msg, re }); });
+  }
+  function ppFail(er) { for (const [, x] of PP.wait) x.rej(er); PP.wait.clear(); PP.w = null; PP.ready = null; }
+  function ppReady() {
+    if (PP.ready && PP.src === state.original) return PP.ready;
+    ppKill(); PP.src = state.original; PP.list = []; ppDraw(); ppList();
+    return (PP.ready = ppCall({ op: "prep", mesh: state.original }, (m) => ppSay(m + "…")).then((r) => { PP.info = r; return r; }, (e) => { PP.ready = null; throw e; }));
+  }
+  function ppDraw() {
+    if (!V) return; if (PP.group) { V.scene.remove(PP.group); for (const o of PP.group.children) { o.geometry.dispose(); o.material.dispose(); } }
+    PP.group = null; if (!PP.list.length || (state.view === "curved" && state.curved)) { V.needDraw = true; return; }
+    PP.group = new THREE.Group();
+    for (const p of PP.list) { const g = new THREE.BufferGeometry(); g.setAttribute("position", new THREE.BufferAttribute(p.pos, 3)); g.computeVertexNormals(); const m = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ color: PP_HUE[p.m.type], flatShading: true, roughness: 0.75, metalness: 0, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2, emissive: PP_HUE[p.m.type], emissiveIntensity: p.id === PP.hot ? 0.55 : 0.12 })); m.renderOrder = 3; PP.group.add(m); }
+    V.scene.add(PP.group); V.needDraw = true;
+  }
+  function ppText(m) {
+    const u = unit(), k = u === "in" ? 4 : 3, d = (x) => L(x).toFixed(k);
+    if (m.type === "cyl") return `${m.inside ? "Hole / inside" : "Outside"} Ø${d(m.dia)} ${u} · ${d(m.length)} long · ${Math.round(m.arc)}° of the way round`;
+    if (m.type === "cone") return `${m.inside ? "Inside" : "Outside"} · Ø${d(Math.max(0, m.d0))} to Ø${d(Math.max(0, m.d1))} ${u} over ${d(m.length)} · ${(2 * m.half).toFixed(1)}° included`;
+    if (m.type === "sph") return `${m.inside ? "Inside" : "Outside"} Ø${d(m.dia)} ${u}`;
+    return `${(m.area * (u === "in" ? 1 / 645.16 : 1)).toFixed(u === "in" ? 3 : 1)} ${u === "in" ? "sq in" : "mm²"}`;
+  }
+  function ppList() {
+    const box = $("ppList"); box.textContent = ""; const u = unit(), k = u === "in" ? 4 : 3;
+    PP.list.forEach((p, i) => {
+      const row = document.createElement("div"); row.className = "pprow"; row.style.borderLeftColor = "#" + PP_HUE[p.m.type].toString(16).padStart(6, "0");
+      const t = document.createElement("div"); t.className = "pptxt"; const a = document.createElement("b"); a.textContent = `${i + 1}. ${PP_WORD[p.m.type]}`; const b = document.createElement("span"); b.textContent = ppText(p.m); const c = document.createElement("span"); c.className = "hint"; c.textContent = `scan sits ${L(p.m.rms).toFixed(k)} ${u} off it on average`; t.append(a, b, c);
+      const s = document.createElement("select"); s.setAttribute("aria-label", `Shape for area ${i + 1}`); for (const [v, w] of [["auto", "Auto"], ["plane", "Flat"], ["cyl", "Cylinder"], ["cone", "Cone"], ["sph", "Sphere"]]) { const o = document.createElement("option"); o.value = v; o.textContent = w; s.appendChild(o); } s.value = p.want || "auto"; s.disabled = PP.busy;
+      s.addEventListener("change", () => ppAgain(p, s.value));
+      const x = document.createElement("button"); x.type = "button"; x.textContent = "✕"; x.title = "Remove this area"; x.setAttribute("aria-label", `Remove area ${i + 1}`); x.disabled = PP.busy; x.addEventListener("click", () => { PP.list = PP.list.filter((q) => q !== p); ppCall({ op: "drop", id: p.id }).catch(() => {}); ppDraw(); ppList(); ppButtons(); });
+      row.addEventListener("mouseenter", () => { PP.hot = p.id; ppDraw(); }); row.addEventListener("mouseleave", () => { PP.hot = null; ppDraw(); });
+      row.append(t, s, x); box.appendChild(row);
+    });
+  }
+  function ppButtons() {
+    const has = !!state.original; $("ppPick").textContent = PP.on ? "Done picking" : "Pick areas"; $("ppPick").setAttribute("aria-pressed", String(PP.on)); $("ppPick").disabled = PP.busy || !has; $("ppAuto").disabled = PP.busy || !has; $("ppBuild").disabled = PP.busy || !PP.list.length; $("ppClear").disabled = PP.busy || !PP.list.length; $("ppStop").hidden = !PP.busy;
+    if (V) V.renderer.domElement.style.cursor = PP.on ? "crosshair" : "";
+  }
+  const ppTol = () => inMM("ppTol", 0.15), ppRest = () => inMM("ppRest", 0.25);
+  async function ppWork(fn) { if (PP.busy) return; PP.busy = true; ppButtons(); ppList(); try { await fn(); } catch (e) { if (String(e.message) !== "stopped") { ppSay("That did not work: " + (e.message || e), "err"); Log.add("error", { where: "pick", msg: String(e.message || e) }); } } finally { PP.busy = false; ppButtons(); ppList(); } }
+  const ppBadTol = (x) => { if (x > 0 && x <= 2) return false; ppSay(`Set the limits between 0 and ${unit() === "in" ? "0.078 in" : "2 mm"}.`, "err"); return true; };
+  function ppMode(on) { PP.on = on; if (on) { if (state.measuring && typeof setMeasure === "function") setMeasure(state.mmode); if (state.selecting) setSelecting(false); if (state.view !== "orig") { state.view = "orig"; render(false); } } ppButtons(); }
+  const PP_HELP = "Click a surface on the part: a shaft, a hole, a flat. Click as many as you need, then press Build.";
+  const ppStart = () => ppWork(async () => { if (PP.on) { ppMode(false); ppSay(PP.list.length ? `${PP.list.length} area${PP.list.length > 1 ? "s" : ""} picked. Press Build.` : "", ""); return; } await ppReady(); ppMode(true); ppSay(PP_HELP); });
+  const ppClick = (pt) => ppWork(async () => {
+    const tol = ppTol(); if (ppBadTol(tol)) return; await ppReady(); ppSay("Measuring that surface…"); const id = PP.n++, r = await ppCall({ op: "grow", id, p: [pt.x, pt.y, pt.z], tol, type: $("ppType").value });
+    if (r.err) { ppSay(r.err === "taken" ? "That spot is already part of an area you picked." : "No clean flat, cylinder, cone or sphere fits there. Try the middle of the surface, or a slightly looser pick limit.", "err"); return; }
+    PP.list.push({ ...r, want: $("ppType").value }); ppDraw(); Log.add("pick", { type: r.m.type, dia: r.m.dia, arc: r.m.arc, rms: +r.m.rms.toFixed(4), tol }); ppSay(`${PP_WORD[r.m.type]}: ${ppText(r.m)}. Click another, or press Build.`, "good");
+  });
+  const ppAgain = (p, want) => ppWork(async () => { const tol = ppTol(); if (ppBadTol(tol)) return; const r = await ppCall({ op: "grow", id: p.id, redo: true, tol, type: want }); if (r.err) { ppSay(`That area does not fit a ${(PP_WORD[want] || "clean shape").toLowerCase()} within the pick limit, so it was left as it was.`, "err"); return; } Object.assign(p, r, { want }); ppDraw(); ppSay(`${PP_WORD[r.m.type]}: ${ppText(r.m)}.`, "good"); });
+  const ppFind = () => ppWork(async () => { const tol = ppTol(); if (ppBadTol(tol)) return; await ppReady(); const A = await ppCall({ op: "auto", tol, max: 14, first: PP.n }, (m, p) => ppSay(`${m}… ${Math.round(p * 100)}%`)); PP.n += A.length; PP.list = A.map((r) => ({ ...r, want: "auto" })); if (state.view !== "orig") { state.view = "orig"; render(false); } ppDraw(); ppMode(true); Log.add("pick-auto", { found: A.length, tol }); ppSay(A.length ? `Found ${A.length}. Remove any you don't need with ✕, click more on the part, then press Build.` : "No clean shapes found. Try a slightly looser pick limit, or click them yourself.", A.length ? "good" : "err"); });
+  const ppBuild = () => ppWork(async () => {
+    const rest = ppRest(); if (ppBadTol(rest)) return; $("ppReport").textContent = ""; $("ppSave").hidden = true; const t0 = performance.now(), wasm = await loadWasm();
+    const name = ($("partName").value.trim().replace(/[^A-Za-z0-9_-]+/g, "_") || "part").slice(0, 60);
+    const r = await ppCall({ op: "build", ids: PP.list.map((p) => p.id), rest, name, glue: document.getElementById("ocGlue").textContent, wasm }, (m, p) => ppSay(`${m}… ${Math.round(p * 100)}% · ${Math.round((performance.now() - t0) / 1000)} s`));
+    ppMode(false); curvedReset(); state.curved = { data: r.data, view: r.view, name, picked: true, info: { valid: r.fine } };
+    const u = unit(), k = u === "in" ? 4 : 3, d = (x) => L(x).toFixed(k) + " " + u, li = (t, cls) => { const el = document.createElement("li"), sp = document.createElement("span"); sp.className = "note " + (cls || ""); sp.textContent = t; el.appendChild(sp); $("ppReport").appendChild(el); };
+    Log.add("pick-built", { fine: r.fine, stats: r.stats, bad: r.bad, missing: r.missing, left: r.left.length, tries: r.tries, scan: r.scan, vol: r.vol, ms: r.ms, rest, mb: +(r.data.length / 1048576).toFixed(1) });
+    ppSay(r.fine ? `Done in ${Math.round((performance.now() - t0) / 1000)} s: valid closed solid.` : "Finished, but the CAD engine still finds problems in this solid. You can save it to look at, but do not rely on it.", r.fine ? "good" : "err");
+    li(`${r.stats.picked} true face${r.stats.picked === 1 ? "" : "s"}, plus ${fmt(r.stats.faces - r.stats.picked)} light facets for the rest (from ${fmt(PP.info.tris)} triangles)`, "ok");
+    if (r.missing) li(`${r.missing} picked face${r.missing > 1 ? "s are" : " is"} in the file but could not be drawn here, so the distances below are not reliable`, "bad");
+    li(`Scan to the new part: typical ${d(r.scan.p50)}, 95% within ${d(r.scan.p95)}, worst ${d(r.scan.max)}`); li(`Volume change ${(r.vol * 100).toFixed(2)}% · ${(r.data.length / 1048576).toFixed(1)} MB`);
+    if (r.stats.faces > 12000) li("That is a lot of faces for Fusion. Loosen the limit for the rest of the part to make it lighter.", "bad");
+    if (r.stats.lost) li(`${r.stats.lost} picked area${r.stats.lost > 1 ? "s were" : " was"} too thin to keep after the join${r.stats.lost > 1 ? "s" : ""} and went back to facets`, "bad");
+    if (r.left.length) li(`${r.left.length} picked area${r.left.length > 1 ? "s" : ""} would not join cleanly and went back to facets`, "bad");
+    if (PP.info.lost) li(`${PP.info.lost} before building. Only the main body is here`, "bad"); if (PP.info.fixed) li(`The scan had ${fmt(PP.info.fixed)} open or tangled edge${PP.info.fixed > 1 ? "s" : ""}; they were repaired before building`);
+    $("ppSave").hidden = false; $("holdRun").disabled = !!holdWorker; state.view = "curved"; render(false); if (state.mirrorExport) state.mirrorExport(); ppDraw();
+  });
+  function ppSaveFile() { const c = state.curved; if (!c || !c.picked) { ppSay("Build it again first: that result was replaced.", "err"); return; } const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([c.data], { type: "application/step" })); a.download = c.name + "_picked.step"; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); }
+  $("ppPick").addEventListener("click", ppStart); $("ppAuto").addEventListener("click", ppFind); $("ppBuild").addEventListener("click", ppBuild); $("ppSave").addEventListener("click", ppSaveFile);
+  $("ppClear").addEventListener("click", () => { for (const p of PP.list) ppCall({ op: "drop", id: p.id }).catch(() => {}); PP.list = []; ppDraw(); ppList(); ppButtons(); ppSay(PP.on ? PP_HELP : ""); });
+  $("ppStop").addEventListener("click", () => { const keep = PP.list.length; ppReset(); ppSay(keep ? "Stopped. The picked areas were cleared." : "Stopped."); });
+  { let was = "mm"; const sync = () => { const now = unit(); if (now !== was) { for (const id of ["ppTol", "ppRest"]) $(id).value = String(+(+$(id).value * MM[was] / MM[now]).toPrecision(2)); was = now; ppList(); } $("ppU1").textContent = $("ppU2").textContent = now; }; $("unitsIn").addEventListener("change", () => setTimeout(sync, 0)); setInterval(sync, 1000); sync(); }
+  ppButtons();
   $("curRun").addEventListener("click", curvedRun);
   $("curStop").addEventListener("click", () => { curvedReset(); $("curStatus").textContent = "Stopped."; });
   $("curSave").addEventListener("click", () => { const c = state.curved; if (!c) return; const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([c.data], { type: "application/step" })); a.download = c.name + "_curved.step"; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); });
@@ -13458,7 +13759,7 @@ self.onmessage = async (e) => {
   $("tol").addEventListener("change", scaleTicks);
   $("export").addEventListener("click", exportStep);
   $("exportTop").addEventListener("click", () => $("export").click());
-  $("exportStepTop").addEventListener("click", () => { if (state.view === "curved" && state.curved) { $("curSave").click(); return; } if ($("export").disabled) return; state.stepOnly = true; $("export").click(); });
+  $("exportStepTop").addEventListener("click", () => { if (state.view === "curved" && state.curved) { $(state.curved.picked ? "ppSave" : "curSave").click(); return; } if ($("export").disabled) return; state.stepOnly = true; $("export").click(); });
   { const mir = state.mirrorExport = () => { $("exportTop").disabled = $("export").disabled; $("exportStepTop").disabled = $("export").disabled && !(state.view === "curved" && state.curved); $("exportTop").textContent = $("export").textContent; }; mir(); new MutationObserver(mir).observe($("export"), { attributes: true, childList: true, characterData: true, subtree: true }); }
   if ($("ocFile")) $("ocFile").addEventListener("change", async (e) => { const f = e.target.files[0]; if (!f) return; try { state.ocText = await f.text(); ocPromise = null; status("oc.txt loaded (" + (f.size / 1048576).toFixed(1) + " MB). Tick the OpenCascade box and export.", "good"); } catch (er) { status("Could not read that file: " + er.message, "err"); } });
   $("logSave").addEventListener("click", async () => { $("logStatus").textContent = await Log.save(); });
