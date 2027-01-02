@@ -281,8 +281,8 @@ table.cmp td.d-warn { color: var(--warn); font-weight: 500; }
       </label>
       <label class="field" for="fileUnits" title="What the numbers inside the STL file mean. Scanners and most slicers export millimetres. Only change this if the part comes in 25.4 times too big or too small.">STL file numbers are in
         <select id="fileUnits">
-          <option value="mm" selected>Millimetres</option>
-          <option value="in">Inches</option>
+          <option value="mm">Millimetres</option>
+          <option value="in" selected>Inches</option>
           <option value="cm">Centimetres</option>
           <option value="m">Metres</option>
         </select>
@@ -619,7 +619,7 @@ table.cmp td.d-warn { color: var(--warn); font-weight: 500; }
       <summary class="review-head"><h2>Threads for Fusion <span class="opt">optional</span></h2><span class="count" id="tCount" aria-live="polite"></span></summary>
       <div class="gbody">
         <p class="hint">A scanned thread comes into Fusion as hundreds of separate faces, so you can't edit it. This swaps it for one exact cylinder at the right size (chamfers kept) and tells you the thread spec. In Fusion, run Create › Thread on that cylinder with Modeled ticked: each flank is then one continuous face, so you can select both sides and Offset Face for 3D-print clearance, and change the size or pitch any time.</p>
-        <div class="row"><button type="button" id="tPick" aria-pressed="false">Pick a thread</button></div>
+        <div class="row"><button type="button" id="tPick" aria-pressed="false">Pick a thread</button><button type="button" id="tAuto" title="Looks at every round hole and stud, measures the ones that have a thread, and swaps each for one exact cylinder">Find and swap all threads</button></div>
         <div id="tFound" class="tfound" hidden>
           <p class="tdesc" id="tDesc"></p>
           <fieldset class="tdia">
@@ -9978,6 +9978,30 @@ const Threads = ((C, F) => {
     }
     return found;
   }
+  // Finds every threaded hole or stud in a finished clean-up: each round cylinder the recogniser found is tried as a thread seed,
+  // the picker spreads over the teeth, and the analyser keeps the ones that really have a repeating helix. Returns ready-to-swap
+  // thread analyses (the same thing the Pick a thread button produces), most teeth first.
+  function autoThreads(res0, existing, opts = {}) {
+    const mesh = res0.mesh, fe = res0.features, T = mesh.tris, nf = T.length / 3, feats = fe.feats;
+    const n = new Int32Array(feats.length), seed = new Int32Array(feats.length).fill(-1);
+    for (let f = 0; f < nf; f++) { const r = fe.regionOf[f]; if (r < 0) continue; n[r]++; if (seed[r] < 0) seed[r] = f; }
+    const cands = [];
+    // a thread wall that the recogniser cut into many small flat facets has no cylinder to start from, but the chamfer at its mouth is a cone
+    feats.forEach((R, r) => { if (R && ((R.type === "cylinder" && !R.exact && R.r <= (opts.maxR || 40)) || R.type === "cone") && n[r] >= (opts.minTris || 40)) cands.push(r); });
+    cands.sort((a, b) => n[b] - n[a]);
+    const covered = new Uint8Array(nf), found = [];
+    for (const r of cands.slice(0, opts.max || 80)) {
+      if (covered[seed[r]]) continue;
+      let area; try { area = pick(mesh, fe, seed[r]); } catch (e) { continue; }
+      for (const f of area) covered[f] = 1;
+      let t; try { t = analyze(mesh, area, { mmPerUnit: 1 }); } catch (e) { continue; }
+      if (!t || t.err) continue;
+      const dup = found.concat(existing || []).some((o) => Math.abs(Math.abs(o.a[0]*t.a[0]+o.a[1]*t.a[1]+o.a[2]*t.a[2]) - 1) < 0.002 && lineDist(o, t.c) < 0.3 * (t.major || 1) && overlap(o, t));
+      if (dup) continue;
+      found.push(t);
+    }
+    return found;
+  }
   function lineDist(o, p) { const v = [p[0]-o.c[0], p[1]-o.c[1], p[2]-o.c[2]], h = v[0]*o.a[0]+v[1]*o.a[1]+v[2]*o.a[2]; return Math.hypot(v[0]-h*o.a[0], v[1]-h*o.a[1], v[2]-h*o.a[2]); }
   function overlap(o, t) { const z = (p) => (p[0]-o.c[0])*o.a[0]+(p[1]-o.c[1])*o.a[1]+(p[2]-o.c[2])*o.a[2]; const z0 = z(t.c) + t.zmin - 0, z1 = z(t.c) + t.zmax; return Math.min(o.zmax, z1) - Math.max(o.zmin, z0) > 0; }
   // did this swap come out as an exact cylinder?
@@ -9991,7 +10015,7 @@ const Threads = ((C, F) => {
     return `${kind}, ${t.hand}-hand, pitch ${f(t.pitch)} ${u}, ${f(t.major)} ${u} across the crests` + (t.internal ? "" : "") + `, ${f(t.minor)} ${u} across the roots, about ${t.turns.toFixed(1)} full turns (${f(t.z1 - t.z0)} ${u} long).`;
   }
 
-  return { analyze, replace, pick, blank, matchStd, describe, STD, cutPlane, fitCylinder, cylOp, autoCylinders, isExact };
+  return { analyze, replace, pick, blank, matchStd, describe, STD, cutPlane, fitCylinder, cylOp, autoCylinders, autoThreads, isExact };
 })(Core, Features);
 
 </script>
@@ -11023,7 +11047,7 @@ Sd.Ba(),H.Jc=!1,Module.onRuntimeInitialized?.(),Aa())}());;return Module}export 
   /* ---------------- session log ---------------- */
   // Numbers and text only (no scan geometry): what you did, what each stage took, what came out, what went wrong, and how
   // the page itself behaved (frame times, resizes, long freezes). Save it from the Session log card and send it along.
-  const APP_VERSION = "v111";
+  const APP_VERSION = "v112";
   { const vb = document.getElementById("verBadge"); if (vb) vb.textContent = APP_VERSION; }
   const Log = (() => {
     const MAX = 700, KEY = "m2s-log", ev = [], T0 = performance.now(), started = new Date();
@@ -12891,6 +12915,7 @@ self.onmessage = (e) => {
     if (card.hidden) return;
     if (!$("tDetails").open && state.selecting && state.selMode === "thread") setSelecting(false);
     $("tPick").disabled = !fe;
+    $("tAuto").disabled = !fe;
     if (!(state.selecting && state.selMode === "thread")) $("tPick").textContent = state.thread ? "Pick another thread" : "Pick a thread";
     const t = state.thread, u = unit(), k = dp(), f = (x) => L(x).toFixed(k);
     $("tFound").hidden = !t;
@@ -12951,6 +12976,33 @@ self.onmessage = (e) => {
       threadMsg(lastRep && lastRep.ok === false ? lastRep.note + " Nothing was changed." : "Could not make that one an exact cylinder (an end of it is not a clean flat face in the scan), so nothing was changed. Smoothing the nearby flat face first, or picking a different part of the wall, can help.", "err");
     }
     renderThreadCard();
+  }
+  // one click: find every threaded hole or stud, swap them all, and re-run the clean-up once
+  async function autoThreadsRun() {
+    const res = state.result; if (!res || !res.features) return;
+    $("tAuto").disabled = true; busy(true, "Looking for threads…"); await new Promise((r) => setTimeout(r, 30));
+    let found = [];
+    try { found = Threads.autoThreads(res, state.threads); } catch (e) { busy(false); $("tAuto").disabled = false; threadMsg("Could not look for threads: " + (e.message || e), "err"); return; }
+    busy(false);
+    if (!found.length) { $("tAuto").disabled = false; threadMsg("No threads found. If the part has a threaded hole, use Pick a thread and click right on the thread.", "err"); return; }
+    const k = dp(), added = [];
+    for (const t of found) {
+      const dia = t.std ? t.stdDia : t.scanDia, label = t.std ? t.std.label : `${L(t.pitch).toFixed(k)} ${unit()} pitch`;
+      const op = { a: t.a, c: t.c, zmin: t.zmin, zmax: t.zmax, rlo: t.rlo, rhi: t.rhi, pitch: t.pitch, depth: t.depth, internal: t.internal, cone0: t.cone0, cone1: t.cone1, prof: Threads.blank(t, dia / 2), label, diaText: `${L(dia).toFixed(k)} ${unit()}`, hand: t.hand };
+      state.threads.push(op); added.push(op);
+    }
+    threadMsg(`Found ${found.length} thread${found.length === 1 ? "" : "s"}. Swapping them for cylinders and re-running the clean-up…`, "");
+    await runPipeline();
+    let bad = state.result ? state.result.report.filter((r) => r.op === "thread" && r.ok === false).length : 0;
+    if (bad) {   // a swap that would not work is dropped, the rest stay
+      const keep = []; const reps = state.result.report.filter((r) => r.op === "thread");
+      state.threads.forEach((op, i) => { if (!(added.includes(op) && reps[i] && reps[i].ok === false)) keep.push(op); });
+      state.threads = keep; await runPipeline();
+    }
+    const done = added.filter((op) => state.threads.includes(op));
+    const list = done.map((op) => op.label + " Ø" + op.diaText).join(", ");
+    threadMsg(done.length ? `Done: swapped ${done.length} thread${done.length === 1 ? "" : "s"} (${list}). In Fusion: Create › Thread, click each cylinder, tick Modeled, and pick the size shown.` + (bad ? ` ${bad} could not be swapped and were left as they were.` : "") : "None of the threads could be swapped cleanly; they were left as scanned.", done.length ? "ok" : "err");
+    $("tAuto").disabled = false; renderThreadCard();
   }
   async function makeThread() {
     const t = state.thread; if (!t) return;
@@ -13743,6 +13795,7 @@ self.onmessage = async (e) => {
   function rescaleParams(k) { if (k && k !== 1) for (const id of PARAM_IDS) { const el = $(id), v = +el.value; if (v > 0) { el.value = String(+(v * k).toPrecision(3)); } el.step = "any"; el.min = "0"; } }
   let lastUnit = "mm";
   try { const u0 = localStorage.getItem("m2s_unit"); if (u0 && MM[u0]) $("unitsIn").value = u0; } catch (e) {}
+  try { const f0 = localStorage.getItem("m2s_fileunit"); if (f0 && MM[f0]) $("fileUnits").value = f0; } catch (e) {}
   if (unit() !== "mm") { rescaleParams(MM.mm / MM[unit()]); lastUnit = unit(); setUnitLabels(); scaleTicks(); }
   // the clean-up always runs in mm; the file's own units decide how the STL numbers are read
   async function reloadFromRaw() {
@@ -13754,7 +13807,7 @@ self.onmessage = async (e) => {
     rescaleParams(MM[lastUnit] / MM[unit()]);
     lastUnit = unit(); try { localStorage.setItem("m2s_unit", unit()); } catch (e) {}
     scaleTicks(); setUnitLabels(); renderAll(false); });
-  $("fileUnits").addEventListener("change", () => { if (state.raw) { state.raw.unit = $("fileUnits").value; state.datum = null; state.align = {}; reloadFromRaw(); } });
+  $("fileUnits").addEventListener("change", () => { try { localStorage.setItem("m2s_fileunit", $("fileUnits").value); } catch (e) {} if (state.raw) { state.raw.unit = $("fileUnits").value; state.datum = null; state.align = {}; reloadFromRaw(); } });
   $("runSmooth").addEventListener("click", () => { $("pMinPlane").value = "120"; $("run").click(); });
   $("tol").addEventListener("change", scaleTicks);
   $("export").addEventListener("click", exportStep);
@@ -13773,6 +13826,7 @@ self.onmessage = async (e) => {
   $("gSelect").addEventListener("click", () => setSelecting(!(state.selecting && state.selMode === "group"), "group"));
   $("tPick").addEventListener("click", () => { const on = !(state.selecting && state.selMode === "thread"); if (on) { state.thread = null; threadMsg("", ""); } setSelecting(on, "thread"); });
   $("tMake").addEventListener("click", makeThread);
+  $("tAuto").addEventListener("click", autoThreadsRun);
   $("cPick").addEventListener("click", () => { const on = !(state.selecting && state.selMode === "cyl"); if (on) { state.cyl = null; threadMsg("", ""); } setSelecting(on, "cyl"); });
   $("cMake").addEventListener("click", makeCyl);
   $("tDetails").addEventListener("toggle", () => { if (!$("tDetails").open && state.selecting && state.selMode === "thread") setSelecting(false); });
